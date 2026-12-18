@@ -5,11 +5,17 @@ import com.barbersaas.appointments.enums.AppointmentStatus;
 import com.barbersaas.availabilityinterest.entity.AvailabilityInterestEntity;
 import com.barbersaas.availabilityinterest.enums.AvailabilityInterestStatus;
 import com.barbersaas.availabilityinterest.repository.AvailabilityInterestRepository;
+import com.barbersaas.appointments.service.AppointmentService;
 import com.barbersaas.barbers.entity.BarberEntity;
 import com.barbersaas.barbers.repository.BarberRepository;
+import com.barbersaas.availableslot.entity.AvailableSlotEntity;
+import com.barbersaas.availableslot.enums.AvailableSlotStatus;
+import com.barbersaas.availableslot.service.AvailableSlotService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
 
@@ -21,19 +27,46 @@ public class AvailabilityPushNotifier {
     private final AvailabilityInterestRepository interestRepository;
     private final WebPushService webPushService;
     private final BarberRepository barberRepository;
+    private final AppointmentService appointmentService;
+    private final AvailableSlotService availableSlotService;
 
     public AvailabilityPushNotifier(
             AvailabilityInterestRepository interestRepository,
             WebPushService webPushService,
-            BarberRepository barberRepository) {
+            BarberRepository barberRepository,
+            AppointmentService appointmentService,
+            AvailableSlotService availableSlotService) {
         this.interestRepository = interestRepository;
         this.webPushService = webPushService;
         this.barberRepository = barberRepository;
+        this.appointmentService = appointmentService;
+        this.availableSlotService = availableSlotService;
     }
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void notifyEligibleCustomers(AvailableSlotCreatedEvent event) {
-        if (event.barberId() == null) {
+        if (event.barberId() == null || event.availableSlotId() == null
+                || event.availableDateTime() == null) {
+            return;
+        }
+
+        appointmentService.lockAvailabilitySchedule(event.barberId());
+        AvailableSlotEntity slot = availableSlotService.findByIdForUpdate(event.availableSlotId()).orElse(null);
+        if (slot == null || slot.getStatus() != AvailableSlotStatus.AVAILABLE
+                || !event.barberId().equals(slot.getBarber().getId())
+                || !event.availableDateTime().equals(slot.getAvailableDateTime())) {
+            return;
+        }
+
+        try {
+            if (!appointmentService.getAvailableSlots(event.barberId(), event.availableDateTime().toLocalDate())
+                    .contains(event.availableDateTime().toLocalTime())) {
+                LOGGER.debug("Ignorando Push para vaga que deixou de estar disponível: {}.", event.availableSlotId());
+                return;
+            }
+        } catch (RuntimeException exception) {
+            LOGGER.warn("Não foi possível revalidar a vaga {}; envio ignorado.", event.availableSlotId());
             return;
         }
 
@@ -61,7 +94,7 @@ public class AvailabilityPushNotifier {
             }
             try {
                 webPushService.sendAvailabilityNotification(
-                        interest.getCustomer().getId(),
+                        interest.getAppointment().getId(),
                         interest.getId(),
                         event.availableSlotId());
             } catch (RuntimeException exception) {

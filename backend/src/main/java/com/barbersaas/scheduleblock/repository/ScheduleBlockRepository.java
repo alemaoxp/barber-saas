@@ -32,7 +32,7 @@ public interface ScheduleBlockRepository extends JpaRepository<ScheduleBlockEnti
             LocalDateTime startDateTime
     );
 
-    List<ScheduleBlockEntity> findByBarberScheduleAndStartDateTimeBetween(
+    List<ScheduleBlockEntity> findByBarberScheduleAndStartDateTimeLessThanAndEndDateTimeGreaterThan(
             BarberScheduleEntity barberSchedule,
             LocalDateTime startDateTime,
             LocalDateTime endDateTime

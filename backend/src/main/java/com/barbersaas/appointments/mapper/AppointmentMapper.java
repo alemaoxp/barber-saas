@@ -40,7 +40,6 @@ public class AppointmentMapper {
     public PublicAppointmentResponse toPublicResponse(AppointmentEntity entity) {
         return new PublicAppointmentResponse(entity.getId(), entity.getCustomer().getId(),
                 entity.getServices().stream().map(ServiceEntity::getId).toList(), entity.getTotalPrice(),
-                entity.getAppointmentDateTime(), entity.getStatus(), entity.getNotes(), entity.getCreatedAt(),
-                entity.getCancelToken());
+                entity.getAppointmentDateTime(), entity.getStatus(), entity.getNotes(), entity.getCreatedAt());
     }
 }

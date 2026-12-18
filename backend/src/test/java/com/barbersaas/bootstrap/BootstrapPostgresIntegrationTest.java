@@ -22,7 +22,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
         "spring.main.web-application-type=none",
         "bootstrap.admin-name=Integration Admin",
         "bootstrap.admin-email=bootstrap-integration@example.test",
-        "bootstrap.admin-password=integration-password"
+        "bootstrap.admin-password=integration-password",
+        "admin.auth.rate-limit.hmac-secret=bootstrap-integration-only-secret-0123456789"
 })
 @ActiveProfiles({"prod", "bootstrap"})
 @EnabledIf(expression = "#{systemEnvironment['BOOTSTRAP_POSTGRES_TEST'] == 'true'}",
@@ -65,7 +66,8 @@ class BootstrapPostgresIntegrationTest {
         assertEquals(properties.getBarbershopId(), admin.getBarbershop().getId());
         assertTrue(admin.getPasswordHash().startsWith("$2"));
         assertTrue(!admin.getPasswordHash().contains("integration-password"));
-        AdminLoginResponse login = authService.login(properties.getAdminEmail(), properties.getAdminPassword());
+        AdminLoginResponse login = authService.login(properties.getAdminEmail(), properties.getAdminPassword(),
+                "127.0.0.1");
         assertNotNull(login.token());
         assertEquals(properties.getBarbershopId(), login.user().barbershopId());
 

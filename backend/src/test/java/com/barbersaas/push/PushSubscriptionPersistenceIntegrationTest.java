@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -31,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @SpringBootTest
+@ActiveProfiles("local")
 class PushSubscriptionPersistenceIntegrationTest {
 
     @Autowired
@@ -44,19 +46,40 @@ class PushSubscriptionPersistenceIntegrationTest {
 
     private UUID customerId;
     private UUID secondCustomerId;
+    private UUID barbershopId;
+    private UUID sessionId;
+    private UUID secondSessionId;
+    private UUID secondCustomerSessionId;
+    private UUID barberId;
+    private UUID appointmentId;
+    private UUID secondAppointmentId;
 
     @BeforeEach
     void setUp() {
         customerId = UUID.randomUUID();
         secondCustomerId = UUID.randomUUID();
+        barbershopId = jdbc.queryForObject("SELECT id FROM barbershops ORDER BY id LIMIT 1", UUID.class);
         insertCustomer(customerId, "Push Persistência A");
         insertCustomer(secondCustomerId, "Push Persistência B");
+        sessionId = insertSession(customerId);
+        secondSessionId = insertSession(customerId);
+        secondCustomerSessionId = insertSession(secondCustomerId);
+        barberId = UUID.randomUUID();
+        appointmentId = UUID.randomUUID();
+        secondAppointmentId = UUID.randomUUID();
+        insertBarberAndAppointments();
+        insertGrant(sessionId, appointmentId);
+        insertGrant(secondSessionId, secondAppointmentId);
     }
 
     @AfterEach
     void tearDown() {
         jdbc.update("DELETE FROM push_subscriptions WHERE customer_id = ?", customerId);
         jdbc.update("DELETE FROM push_subscriptions WHERE customer_id = ?", secondCustomerId);
+        jdbc.update("DELETE FROM customer_access_session_appointments WHERE customer_id IN (?, ?)", customerId, secondCustomerId);
+        jdbc.update("DELETE FROM customer_access_sessions WHERE customer_id IN (?, ?)", customerId, secondCustomerId);
+        jdbc.update("DELETE FROM appointments WHERE id IN (?, ?)", appointmentId, secondAppointmentId);
+        jdbc.update("DELETE FROM barbers WHERE id = ?", barberId);
         jdbc.update("DELETE FROM customers WHERE id = ?", customerId);
         jdbc.update("DELETE FROM customers WHERE id = ?", secondCustomerId);
     }
@@ -69,7 +92,7 @@ class PushSubscriptionPersistenceIntegrationTest {
                 "SELECT to_regclass('public.ux_push_subscriptions_endpoint')", String.class));
         assertEquals("ix_push_subscriptions_customer_id", jdbc.queryForObject(
                 "SELECT to_regclass('public.ix_push_subscriptions_customer_id')", String.class));
-        assertEquals(1, jdbc.queryForObject("""
+        assertEquals(2, jdbc.queryForObject("""
                 SELECT COUNT(*)
                 FROM pg_constraint
                 WHERE conrelid = 'public.push_subscriptions'::regclass
@@ -80,7 +103,7 @@ class PushSubscriptionPersistenceIntegrationTest {
         properties.setEnabled(true);
         WebPushService firstService = new WebPushService(properties, subscriptions, customers);
         firstService.save(new PushSubscriptionRequest(
-                "https://push.example.test/restart", "key-v1", "auth-v1", customerId));
+                "https://push.example.test/restart", "key-v1", "auth-v1"), customerId, sessionId);
         LocalDateTime firstUpdatedAt = jdbc.queryForObject(
                 "SELECT updated_at FROM push_subscriptions WHERE endpoint = ?",
                 LocalDateTime.class, "https://push.example.test/restart");
@@ -88,7 +111,7 @@ class PushSubscriptionPersistenceIntegrationTest {
         WebPushService restartedService = new WebPushService(properties, subscriptions, customers);
         Thread.sleep(10);
         restartedService.save(new PushSubscriptionRequest(
-                "https://push.example.test/restart", "key-v2", "auth-v2", customerId));
+                "https://push.example.test/restart", "key-v2", "auth-v2"), customerId, sessionId);
         PushSubscriptionEntity persisted = subscriptions.findAllByCustomerId(customerId)
                 .stream().findFirst().orElseThrow();
 
@@ -107,10 +130,8 @@ class PushSubscriptionPersistenceIntegrationTest {
         String endpoint = "https://push.example.test/concurrent-same-customer-" + UUID.randomUUID();
         WebPushService service = enabledService();
         List<Throwable> failures = runConcurrently(
-                () -> service.save(new PushSubscriptionRequest(
-                        endpoint, "key-a", "auth-a", customerId)),
-                () -> service.save(new PushSubscriptionRequest(
-                        endpoint, "key-b", "auth-b", customerId)));
+                () -> service.save(new PushSubscriptionRequest(endpoint, "key-a", "auth-a"), customerId, sessionId),
+                () -> service.save(new PushSubscriptionRequest(endpoint, "key-b", "auth-b"), customerId, sessionId));
 
         assertTrue(failures.stream().allMatch(failure -> failure == null), failures.toString());
         assertEquals(1, countSubscriptions(endpoint));
@@ -127,10 +148,8 @@ class PushSubscriptionPersistenceIntegrationTest {
         String endpoint = "https://push.example.test/concurrent-different-customers-" + UUID.randomUUID();
         WebPushService service = enabledService();
         List<Throwable> failures = runConcurrently(
-                () -> service.save(new PushSubscriptionRequest(
-                        endpoint, "key-a", "auth-a", customerId)),
-                () -> service.save(new PushSubscriptionRequest(
-                        endpoint, "key-b", "auth-b", secondCustomerId)));
+                () -> service.save(new PushSubscriptionRequest(endpoint, "key-a", "auth-a"), customerId, sessionId),
+                () -> service.save(new PushSubscriptionRequest(endpoint, "key-b", "auth-b"), secondCustomerId, secondCustomerSessionId));
 
         assertEquals(1, failures.stream().filter(failure -> failure == null).count());
         List<Throwable> errors = failures.stream().filter(failure -> failure != null).toList();
@@ -142,6 +161,84 @@ class PushSubscriptionPersistenceIntegrationTest {
                 "SELECT customer_id FROM push_subscriptions WHERE endpoint = ?",
                 UUID.class, endpoint);
         assertTrue(Set.of(customerId, secondCustomerId).contains(owner));
+    }
+
+    @Test
+    void anotherBrowserForSameCustomerCannotTakeOverAnEndpoint() {
+        String endpoint = "https://push.example.test/same-customer-other-session-" + UUID.randomUUID();
+        WebPushService service = enabledService();
+        service.save(new PushSubscriptionRequest(endpoint, "key-a", "auth-a"), customerId, sessionId);
+        org.junit.jupiter.api.Assertions.assertThrows(com.barbersaas.exception.BusinessException.class,
+                () -> service.save(new PushSubscriptionRequest(endpoint, "key-b", "auth-b"), customerId, secondSessionId));
+        assertEquals(sessionId, jdbc.queryForObject(
+                "SELECT access_session_id FROM push_subscriptions WHERE endpoint = ?", UUID.class, endpoint));
+    }
+
+    @Test
+    void privatePushLookupReturnsOnlyTheSessionGrantedTheAppointment() {
+        WebPushService service = enabledService();
+        service.save(new PushSubscriptionRequest("https://push.example.test/session-a", "key-a", "auth-a"), customerId, sessionId);
+        service.save(new PushSubscriptionRequest("https://push.example.test/session-b", "key-b", "auth-b"), customerId, secondSessionId);
+
+        List<PushSubscriptionEntity> targets = subscriptions.findAllForAppointment(appointmentId, LocalDateTime.now());
+
+        assertEquals(1, targets.size());
+        assertEquals(sessionId, targets.get(0).getAccessSessionId());
+        assertEquals("https://push.example.test/session-a", targets.get(0).getEndpoint());
+    }
+
+    @Test
+    void reminderLookupRequiresExplicitConsentAndAnActiveSession() {
+        WebPushService service = enabledService();
+        service.save(new PushSubscriptionRequest(
+                "https://push.example.test/reminders", "key", "auth"), customerId, sessionId);
+
+        assertTrue(subscriptions.findAllForReminderAppointment(appointmentId, LocalDateTime.now()).isEmpty());
+
+        jdbc.update("UPDATE customer_access_session_appointments SET reminders_enabled = true WHERE session_id = ? AND appointment_id = ?",
+                sessionId, appointmentId);
+        assertEquals(1, subscriptions.findAllForReminderAppointment(appointmentId, LocalDateTime.now()).size());
+
+        jdbc.update("UPDATE customer_access_sessions SET created_at = ?, last_used_at = ?, expires_at = ? WHERE id = ?",
+                LocalDateTime.now().minusDays(2), LocalDateTime.now().minusDays(2),
+                LocalDateTime.now().minusMinutes(1), sessionId);
+        assertTrue(subscriptions.findAllForReminderAppointment(appointmentId, LocalDateTime.now()).isEmpty());
+
+        jdbc.update("UPDATE customer_access_sessions SET expires_at = ?, revoked_at = ? WHERE id = ?",
+                LocalDateTime.now().plusDays(1), LocalDateTime.now(), sessionId);
+        assertTrue(subscriptions.findAllForReminderAppointment(appointmentId, LocalDateTime.now()).isEmpty());
+    }
+
+    @Test
+    void subscriptionWithoutSessionFromBeforeV5CannotReceiveReminder() {
+        jdbc.update("UPDATE customer_access_session_appointments SET reminders_enabled = true WHERE session_id = ? AND appointment_id = ?",
+                sessionId, appointmentId);
+        jdbc.update("INSERT INTO push_subscriptions (id,customer_id,access_session_id,endpoint,p256dh,auth,created_at,updated_at) "
+                        + "VALUES (?, ?, NULL, ?, 'legacy-key', 'legacy-auth', ?, ?)",
+                UUID.randomUUID(), customerId, "https://push.example.test/legacy-" + UUID.randomUUID(),
+                LocalDateTime.now(), LocalDateTime.now());
+
+        List<PushSubscriptionEntity> targets = subscriptions.findAllForReminderAppointment(
+                appointmentId, LocalDateTime.now());
+
+        assertTrue(targets.isEmpty());
+    }
+
+    @Test
+    void subscriptionCanBeReboundOnlyAfterItsPreviousSessionIsRevokedOrExpired() {
+        String endpoint = "https://push.example.test/recovered-session-" + UUID.randomUUID();
+        WebPushService service = enabledService();
+        service.save(new PushSubscriptionRequest(endpoint, "old-key", "old-auth"), customerId, sessionId);
+        jdbc.update("UPDATE customer_access_sessions SET revoked_at = ? WHERE id = ?",
+                LocalDateTime.now(), sessionId);
+
+        service.save(new PushSubscriptionRequest(endpoint, "new-key", "new-auth"), customerId, secondSessionId);
+
+        PushSubscriptionEntity rebound = subscriptions.findByEndpoint(endpoint).orElseThrow();
+        assertEquals(customerId, rebound.getCustomer().getId());
+        assertEquals(secondSessionId, rebound.getAccessSessionId());
+        assertEquals("new-key", rebound.getP256dh());
+        assertEquals("new-auth", rebound.getAuth());
     }
 
     private WebPushService enabledService() {
@@ -195,11 +292,40 @@ class PushSubscriptionPersistenceIntegrationTest {
     }
 
     private void insertCustomer(UUID id, String name) {
-        UUID barbershopId = jdbc.queryForObject(
-                "SELECT id FROM barbershops ORDER BY id LIMIT 1", UUID.class);
         jdbc.update(
                 "INSERT INTO customers (id, name, phone, active, barbershop_id) VALUES (?, ?, ?, ?, ?)",
                 id, name, "(11) 90000-" + id.toString().substring(0, 4), true, barbershopId);
+    }
+
+    private UUID insertSession(UUID customer) {
+        UUID id = UUID.randomUUID();
+        LocalDateTime now = LocalDateTime.now();
+        jdbc.update("INSERT INTO customer_access_sessions "
+                        + "(id,barbershop_id,customer_id,token_hash,created_at,last_used_at,expires_at,absolute_expires_at) "
+                        + "VALUES (?,?,?,?,?,?,?,?)",
+                id, barbershopId, customer, UUID.randomUUID().toString().replace("-", ""),
+                now, now, now.plusDays(90), now.plusDays(365));
+        return id;
+    }
+
+    private void insertBarberAndAppointments() {
+        jdbc.update("INSERT INTO barbers (id,name,email,phone,active,barbershop_id) VALUES (?, ?, ?, ?, true, ?)",
+                barberId, "Push Scope Barber", barberId + "@example.test", "11999990000", barbershopId);
+        jdbc.update("INSERT INTO appointments "
+                        + "(id,customer_id,barber_id,total_price,appointment_date_time,status,created_at,cancel_token,reserved_duration_minutes) "
+                        + "VALUES (?, ?, ?, 40, ?, 'SCHEDULED', now(), ?, 30)",
+                appointmentId, customerId, barberId, LocalDateTime.now().plusDays(3), "push-scope-" + appointmentId);
+        jdbc.update("INSERT INTO appointments "
+                        + "(id,customer_id,barber_id,total_price,appointment_date_time,status,created_at,cancel_token,reserved_duration_minutes) "
+                        + "VALUES (?, ?, ?, 40, ?, 'SCHEDULED', now(), ?, 30)",
+                secondAppointmentId, customerId, barberId, LocalDateTime.now().plusDays(4), "push-scope-" + secondAppointmentId);
+    }
+
+    private void insertGrant(UUID session, UUID appointment) {
+        jdbc.update("INSERT INTO customer_access_session_appointments "
+                        + "(id,session_id,appointment_id,customer_id,barber_id,barbershop_id,granted_at) "
+                        + "VALUES (?,?,?,?,?,?,?)",
+                UUID.randomUUID(), session, appointment, customerId, barberId, barbershopId, LocalDateTime.now());
     }
 
     @FunctionalInterface

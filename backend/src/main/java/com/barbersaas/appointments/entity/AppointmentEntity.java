@@ -8,6 +8,7 @@ import jakarta.persistence.*;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -25,6 +26,9 @@ public class AppointmentEntity {
     private List<ServiceEntity> services = new ArrayList<>();
     @Column(name = "total_price", precision = 7, scale = 2) private BigDecimal totalPrice;
     @Column(name = "appointment_date_time", nullable = false) private LocalDateTime appointmentDateTime;
+    @Column(name = "reserved_duration_minutes", nullable = false) private int reservedDurationMinutes = 30;
+    @Column(name = "fixed_appointment_series_id") private UUID fixedAppointmentSeriesId;
+    @Column(name = "fixed_original_occurrence_date") private LocalDate fixedOriginalOccurrenceDate;
     @Enumerated(EnumType.STRING) @Column(name = "status", nullable = false) private AppointmentStatus status;
     @Column(name = "notes", length = 255) private String notes;
     @Column(name = "created_at", nullable = false) private LocalDateTime createdAt = LocalDateTime.now();
@@ -57,6 +61,12 @@ public class AppointmentEntity {
     public void setTotalPrice(BigDecimal totalPrice) { this.totalPrice = totalPrice; }
     public LocalDateTime getAppointmentDateTime() { return appointmentDateTime; }
     public void setAppointmentDateTime(LocalDateTime appointmentDateTime) { this.appointmentDateTime = appointmentDateTime; }
+    public int getReservedDurationMinutes() { return reservedDurationMinutes; }
+    public void setReservedDurationMinutes(int reservedDurationMinutes) { this.reservedDurationMinutes = reservedDurationMinutes; }
+    public UUID getFixedAppointmentSeriesId() { return fixedAppointmentSeriesId; }
+    public void setFixedAppointmentSeriesId(UUID fixedAppointmentSeriesId) { this.fixedAppointmentSeriesId = fixedAppointmentSeriesId; }
+    public LocalDate getFixedOriginalOccurrenceDate() { return fixedOriginalOccurrenceDate; }
+    public void setFixedOriginalOccurrenceDate(LocalDate fixedOriginalOccurrenceDate) { this.fixedOriginalOccurrenceDate = fixedOriginalOccurrenceDate; }
     public AppointmentStatus getStatus() { return status; }
     public void setStatus(AppointmentStatus status) { this.status = status; }
     public String getNotes() { return notes; }

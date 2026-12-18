@@ -15,17 +15,24 @@ import com.barbersaas.appointments.enums.AppointmentStatus;
 import com.barbersaas.appointments.event.AvailableSlotCreatedEvent;
 import com.barbersaas.appointments.mapper.AppointmentMapper;
 import com.barbersaas.appointments.repository.AppointmentRepository;
+import com.barbersaas.availabilityinterest.entity.AvailabilityInterestEntity;
+import com.barbersaas.availabilityinterest.enums.AvailabilityInterestStatus;
+import com.barbersaas.availabilityinterest.repository.AvailabilityInterestRepository;
 import com.barbersaas.availableslot.service.AvailableSlotService;
-import com.barbersaas.availableslot.entity.AvailableSlotEntity;
-import com.barbersaas.availableslot.enums.AvailableSlotStatus;
 import com.barbersaas.barbers.entity.BarberEntity;
 import com.barbersaas.barbers.repository.BarberRepository;
 import com.barbersaas.customers.entity.CustomerEntity;
 import com.barbersaas.customers.repository.CustomerRepository;
 import com.barbersaas.exception.BusinessException;
 import com.barbersaas.exception.NotFoundException;
+import com.barbersaas.fixedappointments.service.FixedAppointmentReservationService;
+import com.barbersaas.fixedappointments.entity.FixedAppointmentOccurrenceExceptionEntity;
+import com.barbersaas.fixedappointments.model.FixedAppointmentExceptionType;
+import com.barbersaas.fixedappointments.repository.FixedAppointmentOccurrenceExceptionRepository;
+import com.barbersaas.fixedappointments.repository.FixedAppointmentSeriesRepository;
 import com.barbersaas.scheduleblock.entity.ScheduleBlockEntity;
 import com.barbersaas.scheduleblock.service.ScheduleBlockService;
+import com.barbersaas.scheduleextras.entity.ScheduleExtraSlotEntity;
 import com.barbersaas.services.entity.ServiceEntity;
 import com.barbersaas.services.repository.ServiceRepository;
 import com.barbersaas.weeklyschedule.entity.WeeklyScheduleEntity;
@@ -34,6 +41,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
@@ -42,12 +50,11 @@ import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
-import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Collection;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -64,6 +71,10 @@ public class AppointmentService {
     private final AvailableSlotService availableSlotService;
     private final ApplicationEventPublisher eventPublisher;
     private final Clock clock;
+    private final FixedAppointmentReservationService fixedAppointmentReservationService;
+    private final FixedAppointmentSeriesRepository fixedSeriesRepository;
+    private final FixedAppointmentOccurrenceExceptionRepository fixedExceptions;
+    private final AvailabilityInterestRepository availabilityInterestRepository;
 
     public AppointmentService(
             AppointmentRepository appointmentRepository,
@@ -86,8 +97,66 @@ public class AppointmentService {
                 weeklyScheduleService,
                 availableSlotService,
                 eventPublisher,
-                Clock.systemDefaultZone()
+                Clock.systemDefaultZone(),
+                null,
+                null,
+                null
         );
+    }
+
+    public AppointmentService(
+            AppointmentRepository appointmentRepository,
+            CustomerRepository customerRepository,
+            BarberRepository barberRepository,
+            ServiceRepository serviceRepository,
+            AppointmentMapper appointmentMapper,
+            ScheduleBlockService scheduleBlockService,
+            WeeklyScheduleService weeklyScheduleService,
+            AvailableSlotService availableSlotService,
+            ApplicationEventPublisher eventPublisher,
+            Clock clock) {
+
+        this(appointmentRepository, customerRepository, barberRepository, serviceRepository,
+                appointmentMapper, scheduleBlockService, weeklyScheduleService, availableSlotService,
+                eventPublisher, clock, null, null, null);
+    }
+
+    public AppointmentService(
+            AppointmentRepository appointmentRepository,
+            CustomerRepository customerRepository,
+            BarberRepository barberRepository,
+            ServiceRepository serviceRepository,
+            AppointmentMapper appointmentMapper,
+            ScheduleBlockService scheduleBlockService,
+            WeeklyScheduleService weeklyScheduleService,
+            AvailableSlotService availableSlotService,
+            ApplicationEventPublisher eventPublisher,
+            Clock clock,
+            FixedAppointmentReservationService fixedAppointmentReservationService) {
+        this(appointmentRepository, customerRepository, barberRepository, serviceRepository, appointmentMapper,
+                scheduleBlockService, weeklyScheduleService, availableSlotService, eventPublisher, clock,
+                fixedAppointmentReservationService, null, null);
+    }
+
+    public AppointmentService(
+            AppointmentRepository appointmentRepository,
+            CustomerRepository customerRepository,
+            BarberRepository barberRepository,
+            ServiceRepository serviceRepository,
+            AppointmentMapper appointmentMapper,
+            ScheduleBlockService scheduleBlockService,
+            WeeklyScheduleService weeklyScheduleService,
+            AvailableSlotService availableSlotService,
+            ApplicationEventPublisher eventPublisher,
+            Clock clock,
+            FixedAppointmentReservationService fixedAppointmentReservationService,
+            FixedAppointmentSeriesRepository fixedSeriesRepository,
+            FixedAppointmentOccurrenceExceptionRepository fixedExceptions) {
+
+        this(appointmentRepository, customerRepository, barberRepository, serviceRepository,
+                appointmentMapper, scheduleBlockService, weeklyScheduleService, availableSlotService,
+                eventPublisher, clock, fixedAppointmentReservationService, fixedSeriesRepository,
+                fixedExceptions, null);
     }
 
     @Autowired
@@ -101,7 +170,11 @@ public class AppointmentService {
             WeeklyScheduleService weeklyScheduleService,
             AvailableSlotService availableSlotService,
             ApplicationEventPublisher eventPublisher,
-            Clock clock) {
+            Clock clock,
+            FixedAppointmentReservationService fixedAppointmentReservationService,
+            FixedAppointmentSeriesRepository fixedSeriesRepository,
+            FixedAppointmentOccurrenceExceptionRepository fixedExceptions,
+            AvailabilityInterestRepository availabilityInterestRepository) {
 
         this.appointmentRepository = appointmentRepository;
         this.customerRepository = customerRepository;
@@ -113,6 +186,10 @@ public class AppointmentService {
         this.availableSlotService = availableSlotService;
         this.eventPublisher = eventPublisher;
         this.clock = clock;
+        this.fixedAppointmentReservationService = fixedAppointmentReservationService;
+        this.fixedSeriesRepository = fixedSeriesRepository;
+        this.fixedExceptions = fixedExceptions;
+        this.availabilityInterestRepository = availabilityInterestRepository;
     }
 
     private BarberEntity findBarber(UUID barberId) {
@@ -179,6 +256,7 @@ public class AppointmentService {
         );
     }
 
+    @Transactional
     public void validateAvailabilityIgnoringAppointment(
             UUID barberId,
             LocalDateTime appointmentDateTime,
@@ -191,26 +269,44 @@ public class AppointmentService {
         );
     }
 
+    @Transactional
+    public void lockAvailabilitySchedule(UUID barberId) {
+        weeklyScheduleService.lockSchedule(barberId);
+    }
+
     private void validateAvailability(
             UUID barberId,
             LocalDateTime appointmentDateTime,
             UUID ignoredAppointmentId) {
 
+        validateAvailability(barberId, appointmentDateTime, ignoredAppointmentId, null);
+    }
+
+    private void validateAvailability(
+            UUID barberId,
+            LocalDateTime appointmentDateTime,
+            UUID ignoredAppointmentId,
+            UUID ignoredFixedSeriesId) {
+
+        validateAvailability(barberId, appointmentDateTime, ignoredAppointmentId, ignoredFixedSeriesId, true);
+    }
+
+    private void validateAvailability(
+            UUID barberId,
+            LocalDateTime appointmentDateTime,
+            UUID ignoredAppointmentId,
+            UUID ignoredFixedSeriesId,
+            boolean checkFixedSeriesReservations) {
+
+        weeklyScheduleService.lockSchedule(barberId);
         validateBookingWindow(barberId, appointmentDateTime);
 
-        int intervalMinutes = getAppointmentIntervalMinutes(
-                appointmentDateTime.getDayOfWeek()
-        );
+        int intervalMinutes = weeklyScheduleService.getReservationDurationMinutes(barberId, appointmentDateTime);
 
-        weeklyScheduleService.validateWorkingDay(
-                barberId,
-                appointmentDateTime.getDayOfWeek()
-        );
-
-        weeklyScheduleService.validateWorkingHours(
-                barberId,
-                appointmentDateTime
-        );
+        if (!weeklyScheduleService.isExtraSlot(barberId, appointmentDateTime)) {
+            weeklyScheduleService.validateWorkingDay(barberId, appointmentDateTime.getDayOfWeek());
+            weeklyScheduleService.validateWorkingHours(barberId, appointmentDateTime);
+        }
 
         scheduleBlockService.validateIntervalNotBlocked(
                 barberId,
@@ -221,8 +317,7 @@ public class AppointmentService {
         LocalDateTime appointmentEnd =
                 appointmentDateTime.plusMinutes(intervalMinutes);
 
-        LocalDateTime searchStart =
-                appointmentDateTime.minusHours(8);
+        LocalDateTime searchStart = appointmentDateTime.minusDays(1);
 
         List<AppointmentEntity> appointments =
                 appointmentRepository
@@ -233,37 +328,20 @@ public class AppointmentService {
                         );
 
         boolean hasConflict = appointments.stream()
-                .anyMatch(existingAppointment -> {
-
-                    if (existingAppointment.getId() != null
-                            && existingAppointment.getId()
-                            .equals(ignoredAppointmentId)) {
-                        return false;
-                    }
-
-                    if (existingAppointment.getStatus()
-                            == AppointmentStatus.CANCELED) {
-                        return false;
-                    }
-
-                    LocalDateTime existingStart =
-                            existingAppointment.getAppointmentDateTime();
-
-                    int existingDuration = getAppointmentIntervalMinutes(
-                            existingStart.getDayOfWeek()
-                    );
-
-                    LocalDateTime existingEnd =
-                            existingStart.plusMinutes(existingDuration);
-
-                    return existingStart.isBefore(appointmentEnd)
-                            && existingEnd.isAfter(appointmentDateTime);
-                });
+                .filter(existing -> ignoredAppointmentId == null || !ignoredAppointmentId.equals(existing.getId()))
+                .anyMatch(existing -> appointmentOverlaps(existing, appointmentDateTime, appointmentEnd));
 
         if (hasConflict) {
             throw new BusinessException(
                     "Horário indisponível."
             );
+        }
+
+        if (checkFixedSeriesReservations
+                && fixedAppointmentReservationService != null
+                && fixedAppointmentReservationService.hasConflict(
+                    barberId, appointmentDateTime, appointmentEnd, ignoredFixedSeriesId)) {
+            throw new BusinessException("Horário reservado para um cliente fixo.");
         }
     }
 
@@ -282,100 +360,73 @@ public class AppointmentService {
         }
     }
 
-    public List<LocalTime> getAvailableSlots(
-            UUID barberId,
-            LocalDate date) {
-
-        DayOfWeek dayOfWeek =
-                date.getDayOfWeek();
-
-        WeeklyScheduleEntity schedule =
-                weeklyScheduleService.getWorkingSchedule(
-                        barberId,
-                        dayOfWeek
-                );
-
-        int intervalMinutes =
-                getAppointmentIntervalMinutes(dayOfWeek);
-
-        List<LocalTime> allSlots =
-                WeeklyScheduleService.generateFixedSlots(schedule, intervalMinutes);
-
-        LocalDateTime startOfDay =
-                date.atStartOfDay();
-
-        LocalDateTime endOfDay =
-                date.atTime(LocalTime.MAX);
-
-        List<AppointmentEntity> appointments =
-                appointmentRepository
-                        .findByBarberIdAndAppointmentDateTimeBetween(
-                                barberId,
-                                startOfDay,
-                                endOfDay
-                        );
-
-        Set<LocalDateTime> bookedTimes =
-                appointments.stream()
-                        .filter(appointment ->
-                                appointment.getStatus()
-                                        != AppointmentStatus.CANCELED)
-                        .map(AppointmentEntity::getAppointmentDateTime)
-                        .collect(Collectors.toSet());
-
-        List<ScheduleBlockEntity> blocks =
-                scheduleBlockService.findBlocksByDate(
-                        barberId,
-                        date
-                );
-
-        Set<LocalDateTime> blockedTimes =
-                new HashSet<>();
-
-        for (ScheduleBlockEntity block : blocks) {
-
-            LocalDateTime current =
-                    block.getStartDateTime();
-
-            while (current.isBefore(
-                    block.getEndDateTime())) {
-
-                blockedTimes.add(current);
-
-                current = current.plusMinutes(
-                        intervalMinutes
-                );
-            }
-        }
-
-        return allSlots.stream()
-                .filter(slotTime -> {
-
-                    LocalDateTime slotDateTime =
-                            LocalDateTime.of(
-                                    date,
-                                    slotTime
-                            );
-
-                    if (bookedTimes.contains(slotDateTime)) {
-                        return false;
-                    }
-
-                    if (blockedTimes.contains(slotDateTime)) {
-                        return false;
-                    }
-
-                    if (isInsideBreak(
-                            schedule,
-                            slotTime)) {
-                        return false;
-                    }
-
-                    return true;
-                })
-                .collect(Collectors.toList());
+    public List<LocalTime> getAvailableSlots(UUID barberId, LocalDate date) {
+        var schedule = weeklyScheduleService.getSchedule(barberId, date.getDayOfWeek());
+        var dateExtras = weeklyScheduleService.getExtraSlots(barberId, date);
+        List<LocalTime> candidates = candidateSlots(barberId, date, schedule, dateExtras);
+        var extraByTime = dateExtras.stream().collect(Collectors.toMap(
+                extra -> extra.getSlotDateTime().toLocalTime(), extra -> extra));
+        var blocks = scheduleBlockService.findBlocksByDate(barberId, date);
+        var appointments = appointmentsForDate(barberId, date);
+        var fixedReservations = fixedAppointmentReservationService == null ? List.<FixedAppointmentReservationService.Reservation>of()
+                : fixedAppointmentReservationService.reservations(barberId, date.minusDays(1), date, null);
+        LocalDateTime now = LocalDateTime.now(clock);
+        if (date.isAfter(now.toLocalDate().plusDays(weeklyScheduleService.getMaxBookingDays(barberId))))
+            return List.of();
+        return candidates.stream().filter(time -> {
+            LocalDateTime start = date.atTime(time);
+            var extra = extraByTime.get(time);
+            int duration = extra == null ? schedule.getDefaultDurationMinutes() : extra.getDurationMinutes();
+            LocalDateTime end = start.plusMinutes(duration);
+            return start.isAfter(now)
+                    && blocks.stream().noneMatch(b -> overlaps(start, end, b.getStartDateTime(), b.getEndDateTime()))
+                    && fixedReservations.stream().noneMatch(r -> overlaps(start, end, r.start(), r.end()))
+                    && appointments.stream().noneMatch(a -> appointmentOverlaps(a, start, end));
+        }).toList();
     }
 
+    @Transactional
+    public void publishAvailableSlotIfFree(UUID barberId, LocalDateTime dateTime) {
+        weeklyScheduleService.lockSchedule(barberId);
+        if (!getAvailableSlots(barberId, dateTime.toLocalDate()).contains(dateTime.toLocalTime())) return;
+        BarberEntity barber = findBarber(barberId);
+        registerAndPublishAvailableSlot(barber, dateTime);
+    }
+
+    private void registerAndPublishAvailableSlot(BarberEntity barber, LocalDateTime dateTime) {
+        AvailableSlotService.AvailabilityRegistration registration =
+                availableSlotService.registerAvailableSlot(barber, dateTime);
+        publishAvailabilityTransition(barber, dateTime, registration);
+    }
+
+    private void publishAvailabilityTransition(BarberEntity barber, LocalDateTime dateTime,
+                                                AvailableSlotService.AvailabilityRegistration registration) {
+        if (registration.becameAvailable()) {
+            eventPublisher.publishEvent(new AvailableSlotCreatedEvent(
+                    barber.getId(), dateTime, registration.slot().getId()));
+        }
+    }
+
+    private List<LocalTime> candidateSlots(UUID barberId, LocalDate date, WeeklyScheduleEntity schedule,
+            List<ScheduleExtraSlotEntity> dateExtras) {
+        var slots = new java.util.TreeSet<LocalTime>();
+        if (schedule.isWorkingDay()) slots.addAll(weeklyScheduleService.getSlots(barberId, date.getDayOfWeek()));
+        dateExtras.forEach(e -> slots.add(e.getSlotDateTime().toLocalTime()));
+        return List.copyOf(slots);
+    }
+
+    private List<AppointmentEntity> appointmentsForDate(UUID barberId, LocalDate date) {
+        return appointmentRepository.findByBarberIdAndAppointmentDateTimeBetween(
+                barberId, date.minusDays(1).atStartOfDay(), date.plusDays(2).atStartOfDay());
+    }
+
+    private boolean appointmentOverlaps(AppointmentEntity appointment, LocalDateTime start, LocalDateTime end) {
+        LocalDateTime existing = appointment.getAppointmentDateTime();
+        return appointment.getStatus() != AppointmentStatus.CANCELED && overlaps(start, end, existing,
+                existing.plusMinutes(appointment.getReservedDurationMinutes()));
+    }
+
+    @Transactional(readOnly = true)
     public DailyAgendaResponse getDailyAgenda(
             UUID barberId,
             LocalDate date) {
@@ -388,37 +439,19 @@ public class AppointmentService {
                         date.getDayOfWeek()
                 );
 
-        if (!schedule.isWorkingDay()) {
-            return new DailyAgendaResponse(
-                    barberId,
-                    date,
-                    false,
-                    List.of()
-            );
-        }
-
-        int intervalMinutes =
-                getAppointmentIntervalMinutes(
-                        date.getDayOfWeek()
-                );
-
-        List<LocalTime> allSlots =
-                WeeklyScheduleService.generateFixedSlots(schedule, intervalMinutes);
-
-        LocalDateTime startOfDay =
-                date.atStartOfDay();
-
-        LocalDateTime endOfDay =
-                date.atTime(LocalTime.MAX);
+        var standardSlots = schedule.isWorkingDay()
+                ? weeklyScheduleService.getSlots(barberId, date.getDayOfWeek()) : List.<LocalTime>of();
+        var dateExtras = weeklyScheduleService.getExtraSlots(barberId, date);
+        var allSlots = new java.util.TreeSet<>(candidateSlots(barberId, date, schedule, dateExtras));
+        var appointments = appointmentsForDate(barberId, date);
+        appointments.stream().filter(a -> a.getStatus() != AppointmentStatus.CANCELED
+                && a.getAppointmentDateTime().toLocalDate().equals(date))
+                .forEach(a -> allSlots.add(a.getAppointmentDateTime().toLocalTime()));
+        var extras = dateExtras.stream()
+                .collect(Collectors.toMap(e -> e.getSlotDateTime().toLocalTime(), e -> e));
 
         Map<LocalDateTime, AppointmentEntity> appointmentsByDateTime =
-                appointmentRepository
-                        .findByBarberIdAndAppointmentDateTimeBetween(
-                                barberId,
-                                startOfDay,
-                                endOfDay
-                        )
-                        .stream()
+                appointments.stream()
                         .filter(appointment ->
                                 appointment.getStatus()
                                         != AppointmentStatus.CANCELED)
@@ -434,25 +467,25 @@ public class AppointmentService {
                         date
                 );
 
-        List<DailyAgendaSlotResponse> slots =
-                allSlots.stream()
-                        .map(slotTime -> dailyAgendaSlot(
-                                date,
-                                slotTime,
-                                intervalMinutes,
-                                appointmentsByDateTime,
-                                blocks
-                        ))
-                        .toList();
+        List<DailyAgendaSlotResponse> slots = allSlots.stream().map(slotTime -> {
+            LocalDateTime at = date.atTime(slotTime);
+            AppointmentEntity occupied = appointmentsByDateTime.get(at);
+            var extra = extras.get(slotTime);
+            int effectiveDuration = occupied != null ? occupied.getReservedDurationMinutes()
+                    : extra != null ? extra.getDurationMinutes() : schedule.getDefaultDurationMinutes();
+            return dailyAgendaSlot(date, slotTime, effectiveDuration, appointmentsByDateTime, blocks)
+                    .withScheduleDetails(extra == null ? null : extra.getId(), effectiveDuration, standardSlots.contains(slotTime));
+        }).toList();
 
         return new DailyAgendaResponse(
                 barberId,
                 date,
-                true,
+                schedule.isWorkingDay() || !allSlots.isEmpty(),
                 slots
         );
     }
 
+    @Transactional(readOnly = true)
     public Optional<DailyAgendaSlotResponse> findNextScheduledAppointment(
             UUID barberId,
             LocalDateTime now) {
@@ -493,6 +526,10 @@ public class AppointmentService {
                     appointment
             );
         }
+
+        boolean conflict = appointmentsByDateTime.values().stream().anyMatch(a ->
+                appointmentOverlaps(a, slotDateTime, slotDateTime.plusMinutes(intervalMinutes)));
+        if (conflict) return DailyAgendaSlotResponse.blocked(slotDateTime, null);
 
         Optional<ScheduleBlockEntity> block =
                 blocks.stream()
@@ -546,7 +583,8 @@ public class AppointmentService {
                 ),
                 services,
                 appointment.getTotalPrice()
-        );
+        ).withScheduleDetails(null, appointment.getReservedDurationMinutes(), false)
+                .withFixedAppointment(appointment.getFixedAppointmentSeriesId() != null);
     }
 
     private boolean overlaps(
@@ -577,11 +615,7 @@ public class AppointmentService {
     private int getAppointmentIntervalMinutes(
             DayOfWeek dayOfWeek) {
 
-        if (dayOfWeek == DayOfWeek.MONDAY) {
-            return 40;
-        }
-
-        return 30;
+        return WeeklyScheduleService.intervalMinutes(dayOfWeek);
     }
 
     @Transactional
@@ -617,6 +651,28 @@ public class AppointmentService {
             CreateAppointmentRequest request,
             boolean generateCancelToken) {
 
+        return createEntity(barberId, request, generateCancelToken, null, null);
+    }
+
+    private AppointmentEntity createEntity(
+            UUID barberId,
+            CreateAppointmentRequest request,
+            boolean generateCancelToken,
+            UUID fixedSeriesId,
+            LocalDate originalOccurrenceDate) {
+
+        return createEntity(barberId, request, generateCancelToken, fixedSeriesId,
+                originalOccurrenceDate, true);
+    }
+
+    private AppointmentEntity createEntity(
+            UUID barberId,
+            CreateAppointmentRequest request,
+            boolean generateCancelToken,
+            UUID fixedSeriesId,
+            LocalDate originalOccurrenceDate,
+            boolean checkFixedSeriesReservations) {
+
         BarberEntity barber =
                 findBarber(barberId);
 
@@ -633,7 +689,8 @@ public class AppointmentService {
 
         validateOwnership(barber, customer, services);
 
-        validateAvailability(barberId, request.getAppointmentDateTime());
+        validateAvailability(barberId, request.getAppointmentDateTime(), null, fixedSeriesId,
+                checkFixedSeriesReservations);
 
         AppointmentEntity entity =
                 appointmentMapper.toEntity(
@@ -643,6 +700,10 @@ public class AppointmentService {
                         services,
                         totalPrice(services)
                 );
+        entity.setReservedDurationMinutes(weeklyScheduleService.getReservationDurationMinutes(barberId,
+                request.getAppointmentDateTime()));
+        entity.setFixedAppointmentSeriesId(fixedSeriesId);
+        entity.setFixedOriginalOccurrenceDate(originalOccurrenceDate);
 
         if (generateCancelToken) {
             entity.setCancelToken(
@@ -651,6 +712,144 @@ public class AppointmentService {
         }
 
         return saveScheduledAppointment(entity);
+    }
+
+    @Transactional
+    public AppointmentResponse createFixedOccurrence(UUID barberId, UUID customerId,
+                                                     List<UUID> serviceIds,
+                                                     LocalDateTime appointmentDateTime,
+                                                     UUID seriesId,
+                                                     LocalDate originalOccurrenceDate) {
+        return createFixedOccurrence(barberId, customerId, serviceIds, appointmentDateTime,
+                seriesId, originalOccurrenceDate, false);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public AppointmentResponse createFixedOccurrenceAfterSeriesValidation(UUID barberId, UUID customerId,
+                                                                           List<UUID> serviceIds,
+                                                                           LocalDateTime appointmentDateTime,
+                                                                           UUID seriesId,
+                                                                           LocalDate originalOccurrenceDate) {
+        return createFixedOccurrence(barberId, customerId, serviceIds, appointmentDateTime,
+                seriesId, originalOccurrenceDate, true);
+    }
+
+    private AppointmentResponse createFixedOccurrence(UUID barberId, UUID customerId,
+                                                       List<UUID> serviceIds,
+                                                       LocalDateTime appointmentDateTime,
+                                                       UUID seriesId,
+                                                       LocalDate originalOccurrenceDate,
+                                                       boolean seriesConflictsAlreadyValidated) {
+        if (seriesId == null || originalOccurrenceDate == null) {
+            throw new BusinessException("A ocorrência fixa precisa pertencer a uma série.");
+        }
+        CreateAppointmentRequest request = new CreateAppointmentRequest();
+        request.setCustomerId(customerId);
+        request.setServiceIds(serviceIds);
+        request.setAppointmentDateTime(appointmentDateTime);
+        AppointmentEntity appointment = createEntity(barberId, request, false, seriesId,
+                originalOccurrenceDate, !seriesConflictsAlreadyValidated);
+        return appointmentMapper.toResponse(appointment);
+    }
+
+    @Transactional
+    public AppointmentResponse moveFixedOccurrence(UUID barberId, UUID appointmentId, UUID seriesId,
+                                                    LocalDate originalDate, LocalDateTime replacementDateTime) {
+        AppointmentEntity current = appointmentRepository.findByIdForUpdate(appointmentId)
+                .filter(a -> seriesId.equals(a.getFixedAppointmentSeriesId()))
+                .orElseThrow(() -> new NotFoundException("Ocorrência fixa não encontrada."));
+        return moveFixedOccurrence(barberId, appointmentId, seriesId, originalDate, originalDate,
+                replacementDateTime, current.getServices().stream().map(ServiceEntity::getId).toList());
+    }
+
+    @Transactional
+    public AppointmentResponse moveFixedOccurrence(UUID barberId, UUID appointmentId, UUID seriesId,
+                                                    LocalDate oldOriginalDate, LocalDate newOriginalDate,
+                                                    LocalDateTime replacementDateTime, List<UUID> serviceIds) {
+        if (seriesId == null || oldOriginalDate == null || newOriginalDate == null
+                || replacementDateTime == null || serviceIds == null || serviceIds.isEmpty()) {
+            throw new BusinessException("A ocorrência fixa está incompleta.");
+        }
+        weeklyScheduleService.lockSchedule(barberId);
+        AppointmentEntity appointment = appointmentRepository.findByIdForUpdate(appointmentId)
+                .filter(a -> barberId.equals(a.getBarber().getId())
+                        && seriesId.equals(a.getFixedAppointmentSeriesId())
+                        && oldOriginalDate.equals(a.getFixedOriginalOccurrenceDate()))
+                .orElseThrow(() -> new NotFoundException("Ocorrência fixa não encontrada."));
+        if (appointment.getStatus() != AppointmentStatus.SCHEDULED) {
+            throw new BusinessException("Somente uma ocorrência agendada pode ser alterada.");
+        }
+        validateAvailability(barberId, replacementDateTime, appointmentId, seriesId);
+        List<ServiceEntity> nextServices = findServices(serviceIds);
+        validateOwnership(appointment.getBarber(), appointment.getCustomer(), nextServices);
+        appointment.setAppointmentDateTime(replacementDateTime);
+        appointment.setFixedOriginalOccurrenceDate(newOriginalDate);
+        appointment.setServices(nextServices);
+        appointment.setTotalPrice(totalPrice(nextServices));
+        appointment.setReservedDurationMinutes(
+                weeklyScheduleService.getReservationDurationMinutes(barberId, replacementDateTime));
+        return appointmentMapper.toResponse(saveScheduledAppointment(appointment));
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void detachFixedOccurrence(UUID barberId, UUID appointmentId, UUID seriesId, LocalDate originalDate) {
+        AppointmentEntity appointment = appointmentRepository.findByIdForUpdate(appointmentId)
+                .filter(a -> barberId.equals(a.getBarber().getId())
+                        && seriesId.equals(a.getFixedAppointmentSeriesId())
+                        && originalDate.equals(a.getFixedOriginalOccurrenceDate()))
+                .orElseThrow(() -> new NotFoundException("Ocorrência fixa não encontrada."));
+        if (appointment.getStatus() != AppointmentStatus.SCHEDULED) {
+            throw new BusinessException("Somente uma ocorrência agendada pode ser preservada fora da série.");
+        }
+        appointment.setFixedAppointmentSeriesId(null);
+        appointment.setFixedOriginalOccurrenceDate(null);
+        appointmentRepository.saveAndFlush(appointment);
+    }
+
+    /** Temporarily releases the unique series/date identity while a future series edit is applied. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void clearFixedOccurrenceIdentity(UUID barberId, UUID appointmentId, UUID seriesId,
+                                             LocalDate originalDate) {
+        AppointmentEntity appointment = appointmentRepository.findByIdForUpdate(appointmentId)
+                .filter(a -> barberId.equals(a.getBarber().getId())
+                        && seriesId.equals(a.getFixedAppointmentSeriesId())
+                        && originalDate.equals(a.getFixedOriginalOccurrenceDate()))
+                .orElseThrow(() -> new NotFoundException("Ocorrência fixa não encontrada."));
+        if (appointment.getStatus() != AppointmentStatus.SCHEDULED) {
+            throw new BusinessException("Somente uma ocorrência agendada pode ser preservada na edição da série.");
+        }
+        appointment.setFixedAppointmentSeriesId(null);
+        appointment.setFixedOriginalOccurrenceDate(null);
+        appointmentRepository.saveAndFlush(appointment);
+    }
+
+    /** Reassociates a preserved appointment after its whole series was validated under the schedule lock. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public AppointmentResponse moveDetachedFixedOccurrenceAfterSeriesValidation(
+            UUID barberId, UUID appointmentId, UUID seriesId, LocalDate newOriginalDate,
+            LocalDateTime replacementDateTime, List<UUID> serviceIds) {
+        if (seriesId == null || newOriginalDate == null || replacementDateTime == null
+                || serviceIds == null || serviceIds.isEmpty()) {
+            throw new BusinessException("A ocorrência fixa está incompleta.");
+        }
+        AppointmentEntity appointment = appointmentRepository.findByIdForUpdate(appointmentId)
+                .filter(a -> barberId.equals(a.getBarber().getId())
+                        && a.getFixedAppointmentSeriesId() == null
+                        && a.getFixedOriginalOccurrenceDate() == null)
+                .orElseThrow(() -> new NotFoundException("Agendamento preservado não encontrado."));
+        if (appointment.getStatus() != AppointmentStatus.SCHEDULED) {
+            throw new BusinessException("Somente um agendamento confirmado pode acompanhar a edição futura.");
+        }
+        List<ServiceEntity> nextServices = findServices(serviceIds);
+        validateOwnership(appointment.getBarber(), appointment.getCustomer(), nextServices);
+        appointment.setAppointmentDateTime(replacementDateTime);
+        appointment.setFixedAppointmentSeriesId(seriesId);
+        appointment.setFixedOriginalOccurrenceDate(newOriginalDate);
+        appointment.setServices(nextServices);
+        appointment.setTotalPrice(totalPrice(nextServices));
+        appointment.setReservedDurationMinutes(
+                weeklyScheduleService.getReservationDurationMinutes(barberId, replacementDateTime));
+        return appointmentMapper.toResponse(saveScheduledAppointment(appointment));
     }
 
     private List<ServiceEntity> findServices(List<UUID> serviceIds) {
@@ -701,6 +900,21 @@ public class AppointmentService {
                 .toList();
     }
 
+    public List<PublicAppointmentResponse> findPublicByIds(Collection<UUID> appointmentIds, UUID barberId) {
+        if (appointmentIds.isEmpty()) {
+            return List.of();
+        }
+        return appointmentRepository.findAllByIdInAndBarberIdOrderByAppointmentDateTimeAsc(appointmentIds, barberId)
+                .stream()
+                .map(appointmentMapper::toPublicResponse)
+                .toList();
+    }
+
+    @Transactional
+    public void cancelPublicById(UUID barberId, UUID appointmentId) {
+        cancel(barberId, appointmentId, null);
+    }
+
     public AppointmentResponse findById(
             UUID barberId,
             UUID appointmentId) {
@@ -728,11 +942,15 @@ public class AppointmentService {
         BarberEntity barber =
                 findBarber(barberId);
 
+        weeklyScheduleService.lockSchedule(barber.getId());
         AppointmentEntity appointment =
-                findAppointment(
-                        appointmentId,
-                        barber.getId()
-                );
+                appointmentRepository.findByIdForUpdate(appointmentId)
+                        .filter(a -> a.getBarber().getId().equals(barber.getId()))
+                        .orElseThrow(() -> new NotFoundException("Agendamento não encontrado."));
+
+        if (appointment.getFixedAppointmentSeriesId() != null) {
+            throw new BusinessException("Altere esta ocorrência pela gestão de clientes fixos.");
+        }
 
         CustomerEntity customer =
                 customerRepository.findById(
@@ -747,11 +965,10 @@ public class AppointmentService {
 
         validateOwnership(barber, customer, services);
 
-        validateAvailabilityIgnoringAppointment(
-                barberId,
-                request.getAppointmentDateTime(),
-                appointment.getId()
-        );
+        boolean keepsAppointmentTime = appointment.getAppointmentDateTime().equals(request.getAppointmentDateTime());
+        if (!keepsAppointmentTime) {
+            validateAvailabilityIgnoringAppointment(barberId, request.getAppointmentDateTime(), appointment.getId());
+        }
 
         appointmentMapper.updateEntity(
                 appointment,
@@ -760,6 +977,10 @@ public class AppointmentService {
                 services,
                 totalPrice(services)
         );
+        if (!keepsAppointmentTime) {
+            appointment.setReservedDurationMinutes(weeklyScheduleService.getReservationDurationMinutes(barberId,
+                    request.getAppointmentDateTime()));
+        }
 
         AppointmentEntity updatedEntity = saveScheduledAppointment(appointment);
 
@@ -772,17 +993,7 @@ public class AppointmentService {
     public void delete(
             UUID barberId,
             UUID appointmentId) {
-
-        BarberEntity barber =
-                findBarber(barberId);
-
-        AppointmentEntity appointment =
-                findAppointment(
-                        appointmentId,
-                        barber.getId()
-                );
-
-        cancel(appointment);
+        cancel(barberId, appointmentId, null);
     }
 
     public AppointmentResponse updateStatus(
@@ -807,15 +1018,24 @@ public class AppointmentService {
         return appointmentMapper.toResponse(appointmentRepository.save(appointment));
     }
 
+    @Transactional
     public AppointmentEntity saveScheduledAppointment(AppointmentEntity appointment) {
         try {
-            return appointmentRepository.saveAndFlush(appointment);
+            UUID barberId = appointment.getBarber().getId();
+            weeklyScheduleService.lockSchedule(barberId);
+            AppointmentEntity saved = appointmentRepository.saveAndFlush(appointment);
+            availableSlotService.markBookedIfPresent(barberId, saved.getAppointmentDateTime());
+            return saved;
         } catch (DataIntegrityViolationException exception) {
             if (isScheduledSlotConflict(exception)) {
                 throw new BusinessException("Horário indisponível.", exception);
             }
             throw exception;
         }
+    }
+
+    public int reservationDurationMinutes(UUID barberId, LocalDateTime slotDateTime) {
+        return weeklyScheduleService.getReservationDurationMinutes(barberId, slotDateTime);
     }
 
     private boolean isScheduledSlotConflict(DataIntegrityViolationException exception) {
@@ -832,35 +1052,67 @@ public class AppointmentService {
 
     @Transactional
     public void cancelByToken(UUID token) {
-
-        AppointmentEntity appointment =
-                appointmentRepository
-                        .findByCancelToken(
-                                token.toString()
-                        )
-                        .orElseThrow(() ->
-                                new NotFoundException(
-                                        "Agendamento não encontrado."
-                                ));
-
-        cancel(appointment);
+        var reference = appointmentRepository.findCancellationReferenceByCancelToken(token.toString())
+                .orElseThrow(() -> new NotFoundException("Agendamento não encontrado."));
+        cancel(reference.getBarberId(), reference.getAppointmentId(), token.toString());
     }
 
-    private void cancel(AppointmentEntity appointment) {
+    private void cancel(UUID barberId, UUID appointmentId, String expectedCancelToken) {
+        findBarber(barberId);
+        weeklyScheduleService.lockSchedule(barberId);
+        AppointmentEntity appointment = appointmentRepository
+                .findByIdAndBarberIdForUpdate(appointmentId, barberId)
+                .orElseThrow(() -> new NotFoundException("Agendamento não encontrado."));
+        if (expectedCancelToken != null && !expectedCancelToken.equals(appointment.getCancelToken())) {
+            throw new NotFoundException("Agendamento não encontrado.");
+        }
         if (appointment.getStatus() == AppointmentStatus.CANCELED) {
             throw new BusinessException("Agendamento já está cancelado.");
         }
 
         BarberEntity barber = appointment.getBarber();
         LocalDateTime canceledDateTime = appointment.getAppointmentDateTime();
-        appointment.setStatus(AppointmentStatus.CANCELED);
-        appointmentRepository.save(appointment);
-
-        AvailableSlotEntity availableSlot = availableSlotService.registerAvailableSlot(
-                barber, canceledDateTime);
-        if (availableSlot.getStatus() == AvailableSlotStatus.AVAILABLE) {
-            eventPublisher.publishEvent(new AvailableSlotCreatedEvent(
-                    barber.getId(), canceledDateTime, availableSlot.getId()));
+        if (availabilityInterestRepository != null) {
+            List<AvailabilityInterestEntity> activeInterests = availabilityInterestRepository
+                    .findByAppointmentIdAndStatusForUpdate(appointmentId, AvailabilityInterestStatus.ACTIVE);
+            activeInterests.forEach(interest -> interest.setStatus(AvailabilityInterestStatus.CANCELED));
+            availabilityInterestRepository.saveAll(activeInterests);
         }
+        appointment.setStatus(AppointmentStatus.CANCELED);
+        appointmentRepository.saveAndFlush(appointment);
+
+        recordSkippedFixedOccurrence(appointment);
+        if (getAvailableSlots(barberId, canceledDateTime.toLocalDate())
+                .contains(canceledDateTime.toLocalTime())) {
+            recordCancellationReleaseAndPublish(barber, canceledDateTime);
+        }
+    }
+
+    private void recordCancellationReleaseAndPublish(BarberEntity barber, LocalDateTime dateTime) {
+        AvailableSlotService.AvailabilityRegistration registration =
+                availableSlotService.recordNewAvailability(barber, dateTime);
+        publishAvailabilityTransition(barber, dateTime, registration);
+    }
+
+    private void recordSkippedFixedOccurrence(AppointmentEntity appointment) {
+        UUID seriesId = appointment.getFixedAppointmentSeriesId();
+        LocalDate originalDate = appointment.getFixedOriginalOccurrenceDate();
+        if (seriesId == null || originalDate == null || fixedSeriesRepository == null || fixedExceptions == null) return;
+        var series = fixedSeriesRepository.findById(seriesId).orElse(null);
+        if (series == null) return;
+        FixedAppointmentOccurrenceExceptionEntity exception = fixedExceptions
+                .findBySeriesIdAndOriginalOccurrenceDate(seriesId, originalDate)
+                .orElseGet(() -> {
+                    FixedAppointmentOccurrenceExceptionEntity created = new FixedAppointmentOccurrenceExceptionEntity();
+                    created.setSeries(series);
+                    created.setOriginalOccurrenceDate(originalDate);
+                    created.setCreatedAt(LocalDateTime.now(clock));
+                    return created;
+                });
+        exception.setExceptionType(FixedAppointmentExceptionType.SKIPPED);
+        exception.setReplacementDateTime(null);
+        exception.setAppointment(appointment);
+        exception.setUpdatedAt(LocalDateTime.now(clock));
+        fixedExceptions.save(exception);
     }
 }

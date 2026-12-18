@@ -10,7 +10,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class WebConfigTest {
 
     @Test
-    void localOriginsAndPatchAreAllowedWithoutCredentials() {
+    void localOriginsAndPatchAreAllowedWithCredentialsForHttpOnlySessions() {
         CorsConfiguration configuration = new WebConfig(
                 "http://localhost:*,http://127.0.0.1:*")
                 .corsConfiguration();
@@ -21,7 +21,8 @@ class WebConfigTest {
                 configuration.checkOrigin("http://127.0.0.1:9000"));
         assertTrue(configuration.getAllowedMethods().contains("PATCH"));
         assertTrue(configuration.getAllowedHeaders().contains("Authorization"));
-        assertFalse(Boolean.TRUE.equals(configuration.getAllowCredentials()));
+        assertTrue(configuration.getExposedHeaders().contains("Retry-After"));
+        assertTrue(Boolean.TRUE.equals(configuration.getAllowCredentials()));
     }
 
     @Test

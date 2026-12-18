@@ -3,10 +3,8 @@ package com.barbersaas.availabilityinterest.repository;
 import com.barbersaas.appointments.enums.AppointmentStatus;
 import com.barbersaas.availabilityinterest.entity.AvailabilityInterestEntity;
 import com.barbersaas.availabilityinterest.enums.AvailabilityInterestStatus;
-import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Query;
-import org.springframework.data.repository.query.Param;
 import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -40,6 +38,18 @@ public interface AvailabilityInterestRepository
             UUID appointmentId,
             AvailabilityInterestStatus status
     );
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            SELECT ai
+            FROM AvailabilityInterestEntity ai
+            WHERE ai.appointment.id = :appointmentId
+              AND ai.status = :status
+            ORDER BY ai.id
+            """)
+    List<AvailabilityInterestEntity> findByAppointmentIdAndStatusForUpdate(
+            @Param("appointmentId") UUID appointmentId,
+            @Param("status") AvailabilityInterestStatus status);
 
     @Query("""
             SELECT ai

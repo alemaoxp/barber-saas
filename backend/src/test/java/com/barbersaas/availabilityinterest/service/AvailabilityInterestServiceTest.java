@@ -19,6 +19,7 @@ import com.barbersaas.barbers.entity.BarberEntity;
 import com.barbersaas.barbershops.entity.BarbershopEntity;
 import com.barbersaas.customers.entity.CustomerEntity;
 import com.barbersaas.customers.repository.CustomerRepository;
+import com.barbersaas.customeraccess.service.CustomerAccessSessionService;
 import com.barbersaas.exception.BusinessException;
 import com.barbersaas.exception.NotFoundException;
 import com.barbersaas.services.entity.ServiceEntity;
@@ -84,6 +85,9 @@ class AvailabilityInterestServiceTest {
     @Mock
     private AppointmentService appointmentService;
 
+    @Mock
+    private CustomerAccessSessionService customerAccessSessionService;
+
     private AvailabilityInterestService availabilityInterestService;
     private CustomerEntity customer;
     private BarberEntity barber;
@@ -101,7 +105,8 @@ class AvailabilityInterestServiceTest {
                         availableSlotRepository,
                         customerRepository,
                         new AvailabilityInterestMapper(),
-                        appointmentService
+                        appointmentService,
+                        customerAccessSessionService
                 );
 
         customer = customer();
@@ -117,6 +122,8 @@ class AvailabilityInterestServiceTest {
         interest.setCreatedAt(LocalDateTime.now().minusHours(1));
         slot.setCreatedAt(LocalDateTime.now().minusMinutes(30));
         ReflectionTestUtils.setField(interest, "id", INTEREST_ID);
+        org.mockito.Mockito.lenient().when(availableSlotRepository.findBarberIdById(SLOT_ID))
+                .thenReturn(Optional.of(BARBER_ID));
     }
 
     @Test
@@ -134,6 +141,20 @@ class AvailabilityInterestServiceTest {
 
         assertEquals(AvailabilityInterestStatus.ACTIVE, response.getStatus());
         verify(availabilityInterestRepository).save(any(AvailabilityInterestEntity.class));
+    }
+
+    @Test
+    void createRejectsFixedAppointmentBecauseItsRecurringTimeMustNotBeAnticipated() {
+        appointment.setFixedAppointmentSeriesId(UUID.randomUUID());
+        appointment.setFixedOriginalOccurrenceDate(appointment.getAppointmentDateTime().toLocalDate());
+        when(customerRepository.findById(CUSTOMER_ID)).thenReturn(Optional.of(customer));
+        when(appointmentRepository.findById(APPOINTMENT_ID)).thenReturn(Optional.of(appointment));
+
+        CreateAvailabilityInterestRequest request = new CreateAvailabilityInterestRequest();
+        request.setAppointmentId(APPOINTMENT_ID);
+
+        assertThrows(BusinessException.class, () -> availabilityInterestService.create(CUSTOMER_ID, request));
+        verify(availabilityInterestRepository, never()).save(any());
     }
 
     @Test
@@ -281,6 +302,8 @@ class AvailabilityInterestServiceTest {
 
         when(availabilityInterestRepository.findByIdForUpdate(otherInterest.getId()))
                 .thenReturn(Optional.of(otherInterest));
+        when(appointmentRepository.findByIdForUpdate(OTHER_APPOINTMENT_ID))
+                .thenReturn(Optional.of(otherAppointment));
         when(availableSlotRepository.findByIdForUpdate(SLOT_ID))
                 .thenReturn(Optional.of(slot));
 
@@ -328,6 +351,8 @@ class AvailabilityInterestServiceTest {
 
         when(availabilityInterestRepository.findByIdForUpdate(INTEREST_ID))
                 .thenReturn(Optional.of(interest));
+        when(appointmentRepository.findByIdForUpdate(APPOINTMENT_ID))
+                .thenReturn(Optional.of(appointment));
         when(availableSlotRepository.findByIdForUpdate(SLOT_ID))
                 .thenReturn(Optional.of(slot));
 
@@ -428,6 +453,8 @@ class AvailabilityInterestServiceTest {
                 .thenReturn(Optional.of(interest));
         when(availableSlotRepository.findByIdForUpdate(SLOT_ID))
                 .thenReturn(Optional.of(slot));
+        when(appointmentRepository.findByIdForUpdate(APPOINTMENT_ID))
+                .thenReturn(Optional.of(appointment));
 
         BusinessException exception = assertThrows(
                 BusinessException.class,
@@ -439,7 +466,7 @@ class AvailabilityInterestServiceTest {
         );
 
         assertEquals("Vaga de antecipação indisponível.", exception.getMessage());
-        verify(appointmentRepository, never()).findByIdForUpdate(any());
+        verify(appointmentRepository).findByIdForUpdate(APPOINTMENT_ID);
     }
 
     @Test

@@ -3,11 +3,14 @@ package com.barbersaas.push.service;
 import com.barbersaas.customers.repository.CustomerRepository;
 import com.barbersaas.exception.BusinessException;
 import com.barbersaas.push.dto.PushSubscriptionRequest;
+import com.barbersaas.push.enums.ReminderDeliveryStatus;
+import com.barbersaas.push.enums.ReminderKind;
 import com.barbersaas.push.entity.PushSubscriptionEntity;
 import com.barbersaas.push.repository.PushSubscriptionRepository;
 import nl.martijndwars.webpush.Encoding;
 import nl.martijndwars.webpush.Notification;
 import org.apache.http.HttpResponse;
+import org.apache.http.client.methods.HttpPost;
 import org.apache.http.util.EntityUtils;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.slf4j.Logger;
@@ -17,6 +20,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 
 import java.nio.charset.StandardCharsets;
 import java.security.Security;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.UUID;
 
@@ -24,17 +31,19 @@ import java.util.UUID;
 public class WebPushService {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(WebPushService.class);
+    private static final ZoneId BUSINESS_ZONE = ZoneId.of("America/Sao_Paulo");
     private final PushProperties properties;
     private final PushSubscriptionRepository subscriptions;
     private final CustomerRepository customers;
     private final PushDelivery delivery;
+    private final PushHttpTransport httpTransport;
 
     @Autowired
     public WebPushService(
             PushProperties properties,
             PushSubscriptionRepository subscriptions,
             CustomerRepository customers) {
-        this(properties, subscriptions, customers, null);
+        this(properties, subscriptions, customers, null, new PushHttpTransport());
     }
 
     WebPushService(
@@ -42,10 +51,20 @@ public class WebPushService {
             PushSubscriptionRepository subscriptions,
             CustomerRepository customers,
             PushDelivery delivery) {
+        this(properties, subscriptions, customers, delivery, new PushHttpTransport());
+    }
+
+    WebPushService(
+            PushProperties properties,
+            PushSubscriptionRepository subscriptions,
+            CustomerRepository customers,
+            PushDelivery delivery,
+            PushHttpTransport httpTransport) {
         this.properties = properties;
         this.subscriptions = subscriptions;
         this.customers = customers;
         this.delivery = delivery == null ? this::deliver : delivery;
+        this.httpTransport = httpTransport;
         validateConfiguration();
     }
 
@@ -61,38 +80,36 @@ public class WebPushService {
         return properties.getVapidPublicKey();
     }
 
-    public void save(PushSubscriptionRequest request) {
+    public void save(PushSubscriptionRequest request, UUID customerId, UUID sessionId) {
         requireEnabled();
         if (request.endpoint().isBlank() || request.p256dh().isBlank()
-                || request.auth().isBlank()) {
+                || request.auth().isBlank() || customerId == null || sessionId == null) {
             throw new BusinessException("Subscription Web Push inválida.");
         }
-        if (request.customerId() == null) {
-            throw new BusinessException("Cliente da subscription é obrigatório.");
-        }
-        customers.findById(request.customerId())
+        customers.findById(customerId)
                 .orElseThrow(() -> new BusinessException("Cliente da subscription não encontrado."));
 
-        int affectedRows = subscriptions.upsertForCustomer(
-                UUID.randomUUID(), request.customerId(), request.endpoint(),
-                request.p256dh(), request.auth());
+        int affectedRows = subscriptions.upsertForSession(
+                UUID.randomUUID(), customerId, sessionId, request.endpoint(),
+                request.p256dh(), request.auth(), LocalDateTime.now(BUSINESS_ZONE));
         if (affectedRows == 0) {
-            throw new BusinessException("Subscription Web Push já está associada a outro cliente.");
+            throw new BusinessException("Subscription Web Push já está associada a outra sessão.");
         }
-        LOGGER.info("Subscription Web Push persistida para o cliente {}.", request.customerId());
+        LOGGER.info("Subscription Web Push associada à sessão do cliente.");
     }
 
     public void sendAvailabilityNotification(
-            UUID customerId,
+            UUID appointmentId,
             UUID availabilityInterestId,
             UUID availableSlotId) {
         if (!properties.isEnabled()) {
             LOGGER.warn("Web Push desabilitado; oportunidade {} não será enviada.", availableSlotId);
             return;
         }
-        List<PushSubscriptionEntity> targets = subscriptions.findAllByCustomerId(customerId);
+        List<PushSubscriptionEntity> targets = subscriptions.findAllForAppointment(
+                appointmentId, LocalDateTime.now(BUSINESS_ZONE));
         if (targets.isEmpty()) {
-            LOGGER.info("Cliente {} elegível sem subscription persistida ativa.", customerId);
+            LOGGER.info("Nenhuma sessão com subscription ativa para o agendamento {}.", appointmentId);
             return;
         }
 
@@ -113,10 +130,55 @@ public class WebPushService {
                             entity.getId(), status);
                 }
             } catch (Exception exception) {
-                LOGGER.warn("Falha no Push de oportunidade para subscription {} do cliente {}: {}.",
-                        entity.getId(), customerId, safeDiagnosticMessage(exception));
+                LOGGER.warn("Falha no Push de oportunidade para uma subscription {}: {}.",
+                        entity.getId(), safeDiagnosticMessage(exception));
             }
         }
+    }
+
+    public ReminderDeliveryResult sendAppointmentReminder(
+            PushSubscriptionEntity subscription,
+            String payload) {
+        if (!properties.isEnabled()) {
+            return new ReminderDeliveryResult(ReminderDeliveryStatus.REJECTED, "Web Push desabilitado");
+        }
+        try {
+            ProviderResponse response = delivery.send(toRequest(subscription), payload);
+            int status = response.status();
+            if (status == 404 || status == 410) {
+                try {
+                    subscriptions.deleteById(subscription.getId());
+                    LOGGER.info("Subscription {} removida após HTTP {} no lembrete.",
+                            subscription.getId(), status);
+                } catch (RuntimeException exception) {
+                    LOGGER.warn("Não foi possível remover uma subscription inválida após HTTP {}.", status);
+                }
+                return new ReminderDeliveryResult(ReminderDeliveryStatus.REJECTED, "HTTP " + status);
+            }
+            if (isSuccessfulProviderStatus(status)) {
+                return new ReminderDeliveryResult(ReminderDeliveryStatus.ACCEPTED, "HTTP " + status);
+            }
+            LOGGER.warn("Push de lembrete rejeitado pelo provider com HTTP {}.", status);
+            return new ReminderDeliveryResult(ReminderDeliveryStatus.REJECTED, "HTTP " + status);
+        } catch (Exception exception) {
+            LOGGER.warn("Falha no envio de lembrete Web Push: {}.",
+                    exception.getClass().getSimpleName());
+            return new ReminderDeliveryResult(ReminderDeliveryStatus.UNKNOWN,
+                    exception.getClass().getSimpleName());
+        }
+    }
+
+    static String appointmentReminderPayload(
+            ReminderKind kind, LocalTime appointmentTime, UUID appointmentId) {
+        String time = appointmentTime.format(DateTimeFormatter.ofPattern("HH:mm"));
+        if (kind == ReminderKind.H24) {
+            return """
+                    {"kind":"APPOINTMENT_REMINDER","reminderKind":"%s","appointmentId":"%s","title":"Seu horário é amanhã! 💈","body":"Você tem um agendamento na Jhow Cortes Barbearia amanhã, às %s."}
+                    """.formatted(kind.name(), appointmentId, time).trim();
+        }
+        return """
+                {"kind":"APPOINTMENT_REMINDER","reminderKind":"%s","appointmentId":"%s","title":"Seu horário está chegando! ✂️","body":"Seu agendamento na Jhow Cortes Barbearia começa em 2 horas, às %s."}
+                """.formatted(kind.name(), appointmentId, time).trim();
     }
 
     public void sendDiagnosticNotification(PushSubscriptionRequest target) {
@@ -145,6 +207,7 @@ public class WebPushService {
 
     private ProviderResponse deliver(PushSubscriptionRequest target, String payload)
             throws Exception {
+        long attemptDeadline = httpTransport.newAttemptDeadline();
         requireEnabled();
         if (properties.getVapidPrivateKey().isBlank() || properties.getVapidPublicKey().isBlank()) {
             throw new BusinessException("Configuração VAPID não configurada.");
@@ -155,9 +218,10 @@ public class WebPushService {
         nl.martijndwars.webpush.PushService pushService = new nl.martijndwars.webpush.PushService(
                 properties.getVapidPublicKey(), properties.getVapidPrivateKey(),
                 properties.getVapidSubject());
-        HttpResponse providerResponse = pushService.send(new Notification(
+        HttpPost request = pushService.preparePost(new Notification(
                 target.endpoint(), target.p256dh(), target.auth(),
                 payload.getBytes(StandardCharsets.UTF_8)), payloadEncoding());
+        HttpResponse providerResponse = httpTransport.send(request, attemptDeadline);
         int providerStatus = providerResponse.getStatusLine().getStatusCode();
         if (providerResponse.getEntity() != null) {
             EntityUtils.consumeQuietly(providerResponse.getEntity());
@@ -167,7 +231,7 @@ public class WebPushService {
 
     private PushSubscriptionRequest toRequest(PushSubscriptionEntity entity) {
         return new PushSubscriptionRequest(entity.getEndpoint(), entity.getP256dh(),
-                entity.getAuth(), entity.getCustomer().getId());
+                entity.getAuth());
     }
 
     private void requireEnabled() {

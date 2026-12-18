@@ -17,6 +17,24 @@ public class DailyAgendaSlotResponse {
     private List<DailyAgendaServiceSummary> services;
     private BigDecimal totalPrice;
     private DailyAgendaBlockSummary block;
+    private UUID extraSlotId;
+    private int durationMinutes;
+    private boolean standardSlot;
+    private boolean fixedAppointment;
+    public UUID getExtraSlotId() { return extraSlotId; }
+    public String getSource() { return extraSlotId == null ? "STANDARD" : standardSlot ? "STANDARD_AND_EXTRA" : "EXTRA"; }
+    public int getDurationMinutes() { return durationMinutes; }
+    public boolean isFixedAppointment() { return fixedAppointment; }
+    public DailyAgendaSlotResponse withFixedAppointment(boolean fixedAppointment) {
+        this.fixedAppointment = fixedAppointment;
+        return this;
+    }
+    public DailyAgendaSlotResponse withScheduleDetails(UUID extraSlotId, int durationMinutes, boolean standardSlot) {
+        this.extraSlotId = extraSlotId;
+        this.standardSlot = standardSlot;
+        this.durationMinutes = durationMinutes;
+        return this;
+    }
 
     public DailyAgendaSlotResponse() {
     }

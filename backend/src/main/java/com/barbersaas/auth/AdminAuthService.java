@@ -7,6 +7,7 @@ import com.barbersaas.auth.entity.AdminUserEntity;
 import com.barbersaas.auth.repository.AdminSessionRepository;
 import com.barbersaas.auth.repository.AdminUserRepository;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -17,34 +18,47 @@ import java.time.LocalDateTime;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.Optional;
+import java.util.UUID;
 
 @Service
 public class AdminAuthService {
     private static final String INVALID_CREDENTIALS = "Credenciais inválidas.";
+    private static final String DUMMY_PASSWORD_HASH = new BCryptPasswordEncoder()
+            .encode(UUID.randomUUID().toString());
 
     private final AdminUserRepository users;
     private final AdminSessionRepository sessions;
     private final PasswordEncoder passwordEncoder;
     private final AdminAuthProperties properties;
+    private final AdminLoginRateLimiter loginRateLimiter;
     private final SecureRandom secureRandom = new SecureRandom();
 
     public AdminAuthService(
             AdminUserRepository users,
             AdminSessionRepository sessions,
             PasswordEncoder passwordEncoder,
-            AdminAuthProperties properties) {
+            AdminAuthProperties properties,
+            AdminLoginRateLimiter loginRateLimiter) {
         this.users = users;
         this.sessions = sessions;
         this.passwordEncoder = passwordEncoder;
         this.properties = properties;
+        this.loginRateLimiter = loginRateLimiter;
     }
 
     @Transactional
-    public AdminLoginResponse login(String email, String password) {
-        AdminUserEntity user = users.findByEmailIgnoreCase(email.trim())
-                .filter(admin -> Boolean.TRUE.equals(admin.getActive()))
-                .filter(admin -> passwordEncoder.matches(password, admin.getPasswordHash()))
-                .orElseThrow(() -> new AdminAuthException(INVALID_CREDENTIALS));
+    public AdminLoginResponse login(String email, String password, String remoteAddress) {
+        loginRateLimiter.ensurePairNotCoolingDown(email, remoteAddress);
+        Optional<AdminUserEntity> candidate = users.findByEmailIgnoreCase(email.trim());
+        AdminUserEntity user = candidate.orElse(null);
+        boolean active = user != null && Boolean.TRUE.equals(user.getActive());
+        String hashToCheck = active ? user.getPasswordHash() : DUMMY_PASSWORD_HASH;
+        boolean passwordMatches = passwordEncoder.matches(password, hashToCheck);
+
+        if (!active || !passwordMatches) {
+            loginRateLimiter.recordFailure(email, remoteAddress);
+            throw new AdminAuthException(INVALID_CREDENTIALS);
+        }
 
         String token = generateToken();
         AdminSessionEntity session = sessions.save(new AdminSessionEntity(
@@ -52,6 +66,7 @@ public class AdminAuthService {
                 hashToken(token),
                 LocalDateTime.now().plusDays(properties.getSessionDurationDays())
         ));
+        loginRateLimiter.recordSuccess(email, remoteAddress);
         return new AdminLoginResponse(token, toUserResponse(session.getAdminUser()));
     }
 

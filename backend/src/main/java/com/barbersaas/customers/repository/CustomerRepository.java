@@ -12,6 +12,7 @@ import java.util.UUID;
 @Repository
 public interface CustomerRepository extends JpaRepository<CustomerEntity, UUID> {
     java.util.Optional<CustomerEntity> findByBarbershopIdAndPhone(UUID barbershopId, String phone);
+    java.util.Optional<CustomerEntity> findByIdAndBarbershopId(UUID id, UUID barbershopId);
 
     @Query("""
             SELECT DISTINCT c

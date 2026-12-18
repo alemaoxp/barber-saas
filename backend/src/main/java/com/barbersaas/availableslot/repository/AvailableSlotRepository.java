@@ -21,6 +21,21 @@ public interface AvailableSlotRepository
             LocalDateTime availableDateTime
     );
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            SELECT s
+            FROM AvailableSlotEntity s
+            WHERE s.barber.id = :barberId
+              AND s.availableDateTime = :availableDateTime
+            """)
+    Optional<AvailableSlotEntity> findByBarberIdAndAvailableDateTimeForUpdate(
+            @Param("barberId") UUID barberId,
+            @Param("availableDateTime") LocalDateTime availableDateTime
+    );
+
+    @Query("SELECT s.barber.id FROM AvailableSlotEntity s WHERE s.id = :id")
+    Optional<UUID> findBarberIdById(@Param("id") UUID id);
+
     Optional<AvailableSlotEntity> findByIdAndStatus(
             UUID id,
             AvailableSlotStatus status

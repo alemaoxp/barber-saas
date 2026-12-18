@@ -40,8 +40,16 @@ class WeeklyScheduleServiceTest {
         service = new WeeklyScheduleService(
                 weeklyScheduleRepository,
                 new WeeklyScheduleMapper(),
-                barberScheduleRepository
+                barberScheduleRepository, org.mockito.Mockito.mock(com.barbersaas.scheduleextras.repository.ScheduleExtraSlotRepository.class)
         );
+    }
+
+    @Test
+    void automaticSlotsOnlyIncludeFullIntervalsThatFitBeforeClosing() {
+        var day = new WeeklyScheduleEntity(new BarberScheduleEntity(),DayOfWeek.WEDNESDAY,
+                LocalTime.of(23,0),LocalTime.of(23,59),true);
+        assertEquals(java.util.List.of(LocalTime.of(23,0)),
+                WeeklyScheduleService.generateFixedSlots(day,30));
     }
 
     @Test
@@ -68,7 +76,7 @@ class WeeklyScheduleServiceTest {
                 )
         );
 
-        assertEquals("Horário fora da grade fixa.", exception.getMessage());
+        assertEquals("Horário fora da grade configurada.", exception.getMessage());
     }
 
     private WeeklyScheduleEntity schedule(DayOfWeek dayOfWeek) {

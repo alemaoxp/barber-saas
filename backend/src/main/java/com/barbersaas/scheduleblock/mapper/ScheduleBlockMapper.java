@@ -26,12 +26,14 @@ public class ScheduleBlockMapper {
     }
 
     public ScheduleBlockResponse toResponse(ScheduleBlockEntity entity) {
-        return new ScheduleBlockResponse(
+        ScheduleBlockResponse response = new ScheduleBlockResponse(
                 entity.getId(),
                 entity.getStartDateTime(),
                 entity.getEndDateTime(),
                 entity.getReason(),
                 entity.getCreatedAt()
         );
+        response.setOrigin(entity.getOrigin());
+        return response;
     }
 }

@@ -37,6 +37,7 @@ class BarbershopAccessFilterTest {
                 null
         ));
         MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/v1/barbers/" + barberId + "/services");
+        request.setServletPath("/api/v1/barbers/" + barberId + "/services");
         MockHttpServletResponse response = new MockHttpServletResponse();
         FilterChain chain = mock(FilterChain.class);
 
@@ -68,6 +69,7 @@ class BarbershopAccessFilterTest {
                 "GET",
                 "/api/v1/barbers/" + foreignBarberId
         );
+        request.setServletPath("/api/v1/barbers/" + foreignBarberId);
         MockHttpServletResponse response = new MockHttpServletResponse();
         FilterChain chain = mock(FilterChain.class);
 

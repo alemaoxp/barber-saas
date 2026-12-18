@@ -17,6 +17,9 @@ import com.barbersaas.availabilityinterest.mapper.AvailabilityInterestMapper;
 import com.barbersaas.availabilityinterest.repository.AvailabilityInterestRepository;
 import com.barbersaas.customers.entity.CustomerEntity;
 import com.barbersaas.customers.repository.CustomerRepository;
+import com.barbersaas.customeraccess.entity.CustomerAccessSessionEntity;
+import com.barbersaas.customeraccess.service.CustomerAccessDeniedException;
+import com.barbersaas.customeraccess.service.CustomerAccessSessionService;
 import com.barbersaas.exception.BusinessException;
 import com.barbersaas.exception.NotFoundException;
 import org.springframework.stereotype.Service;
@@ -36,6 +39,7 @@ public class AvailabilityInterestService {
     private final CustomerRepository customerRepository;
     private final AvailabilityInterestMapper availabilityInterestMapper;
     private final AppointmentService appointmentService;
+    private final CustomerAccessSessionService customerAccessSessionService;
 
     public AvailabilityInterestService(
             AvailabilityInterestRepository availabilityInterestRepository,
@@ -43,7 +47,8 @@ public class AvailabilityInterestService {
             AvailableSlotRepository availableSlotRepository,
             CustomerRepository customerRepository,
             AvailabilityInterestMapper availabilityInterestMapper,
-            AppointmentService appointmentService) {
+            AppointmentService appointmentService,
+            CustomerAccessSessionService customerAccessSessionService) {
 
         this.availabilityInterestRepository =
                 availabilityInterestRepository;
@@ -62,6 +67,69 @@ public class AvailabilityInterestService {
 
         this.appointmentService =
                 appointmentService;
+        this.customerAccessSessionService = customerAccessSessionService;
+    }
+
+    @Transactional
+    public AvailabilityInterestResponse createForSession(String sessionToken, UUID customerId,
+                                                         CreateAvailabilityInterestRequest request) {
+        CustomerAccessSessionEntity session = requireCustomerSession(sessionToken, customerId);
+        customerAccessSessionService.requireAppointmentAccess(session.getId(), request.getAppointmentId());
+        return create(customerId, request);
+    }
+
+    @Transactional
+    public AvailabilityInterestResponse findByIdForSession(String sessionToken, UUID customerId, UUID interestId) {
+        authorizeInterest(sessionToken, customerId, interestId);
+        return findById(customerId, interestId);
+    }
+
+    @Transactional
+    public java.util.Optional<AvailabilityInterestResponse> findActiveForSession(String sessionToken,
+                                                                                 UUID customerId,
+                                                                                 UUID appointmentId) {
+        CustomerAccessSessionEntity session = requireCustomerSession(sessionToken, customerId);
+        customerAccessSessionService.requireAppointmentAccess(session.getId(), appointmentId);
+        return findActive(customerId, appointmentId);
+    }
+
+    @Transactional
+    public void cancelForSession(String sessionToken, UUID customerId, UUID interestId) {
+        authorizeInterest(sessionToken, customerId, interestId);
+        cancel(customerId, interestId);
+    }
+
+    @Transactional
+    public AvailabilityInterestResponse acceptForSession(String sessionToken, UUID customerId, UUID interestId,
+                                                         AcceptAvailabilityInterestRequest request) {
+        authorizeInterest(sessionToken, customerId, interestId);
+        return accept(customerId, interestId, request);
+    }
+
+    @Transactional
+    public List<AvailabilityOpportunityResponse> findOpportunitiesForSession(String sessionToken,
+                                                                              UUID customerId,
+                                                                              UUID interestId) {
+        authorizeInterest(sessionToken, customerId, interestId);
+        return findOpportunities(customerId, interestId);
+    }
+
+    private CustomerAccessSessionEntity requireCustomerSession(String token, UUID requestedCustomerId) {
+        CustomerAccessSessionEntity session = customerAccessSessionService.requireActiveAnywhere(token);
+        if (!session.getCustomerId().equals(requestedCustomerId)) {
+            throw new CustomerAccessDeniedException();
+        }
+        return session;
+    }
+
+    private void authorizeInterest(String token, UUID requestedCustomerId, UUID interestId) {
+        CustomerAccessSessionEntity session = requireCustomerSession(token, requestedCustomerId);
+        AvailabilityInterestEntity interest = availabilityInterestRepository.findById(interestId)
+                .orElseThrow(CustomerAccessDeniedException::new);
+        if (!interest.getCustomer().getId().equals(session.getCustomerId())) {
+            throw new CustomerAccessDeniedException();
+        }
+        customerAccessSessionService.requireAppointmentAccess(session.getId(), interest.getAppointment().getId());
     }
 
     public AvailabilityInterestResponse create(
@@ -270,6 +338,10 @@ public class AvailabilityInterestService {
             UUID interestId,
             AcceptAvailabilityInterestRequest request) {
 
+        UUID slotBarberId = availableSlotRepository.findBarberIdById(request.getAvailableSlotId())
+                .orElseThrow(() -> new NotFoundException("Vaga de antecipação não encontrada."));
+        appointmentService.lockAvailabilitySchedule(slotBarberId);
+
         AvailabilityInterestEntity interest =
                 availabilityInterestRepository.findByIdForUpdate(
                                 interestId
@@ -294,28 +366,6 @@ public class AvailabilityInterestService {
             );
         }
 
-        AvailableSlotEntity slot =
-                availableSlotRepository.findByIdForUpdate(
-                                request.getAvailableSlotId()
-                        )
-                        .orElseThrow(() ->
-                                new NotFoundException(
-                                        "Vaga de antecipação não encontrada."
-                                )
-                        );
-
-        if (slot.getStatus() != AvailableSlotStatus.AVAILABLE) {
-            throw new BusinessException(
-                    "Vaga de antecipação indisponível."
-            );
-        }
-
-        if (!slot.getCreatedAt().isAfter(interest.getCreatedAt())) {
-            throw new BusinessException(
-                    "Vaga de antecipação indisponível."
-            );
-        }
-
         AppointmentEntity appointment =
                 appointmentRepository.findByIdForUpdate(
                                 interest.getAppointment().getId()
@@ -334,6 +384,15 @@ public class AvailabilityInterestService {
 
         UUID barberId =
                 appointment.getBarber().getId();
+
+        AvailableSlotEntity slot = availableSlotRepository.findByIdForUpdate(request.getAvailableSlotId())
+                .orElseThrow(() -> new NotFoundException("Vaga de antecipação não encontrada."));
+        if (slot.getStatus() != AvailableSlotStatus.AVAILABLE) {
+            throw new BusinessException("Vaga de antecipação indisponível.");
+        }
+        if (!slot.getCreatedAt().isAfter(interest.getCreatedAt())) {
+            throw new BusinessException("Vaga de antecipação indisponível.");
+        }
 
         if (!slot.getBarber().getId().equals(barberId)) {
             throw new BusinessException(
@@ -366,6 +425,7 @@ public class AvailabilityInterestService {
 
         slot.setStatus(AvailableSlotStatus.RESERVED);
         appointment.setAppointmentDateTime(slotDateTime);
+        appointment.setReservedDurationMinutes(appointmentService.reservationDurationMinutes(barberId, slotDateTime));
         slot.setStatus(AvailableSlotStatus.BOOKED);
         interest.setStatus(AvailabilityInterestStatus.COMPLETED);
 
@@ -380,6 +440,10 @@ public class AvailabilityInterestService {
     private void validateAppointment(
             CustomerEntity customer,
             AppointmentEntity appointment) {
+
+        if (appointment.getFixedAppointmentSeriesId() != null) {
+            throw new BusinessException("Agendamentos fixos não podem entrar na fila de antecipação.");
+        }
 
         if (!appointment.getCustomer()
                 .getId()

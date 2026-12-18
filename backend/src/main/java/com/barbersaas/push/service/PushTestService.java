@@ -33,7 +33,6 @@ public class PushTestService {
                 || request.auth().isBlank()) {
             throw new BusinessException("Subscription de teste inválida.");
         }
-        webPush.save(request);
         subscription.set(request);
     }
 

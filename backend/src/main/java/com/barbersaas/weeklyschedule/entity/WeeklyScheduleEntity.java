@@ -1,6 +1,7 @@
 package com.barbersaas.weeklyschedule.entity;
 
 import com.barbersaas.barberschedules.entity.BarberScheduleEntity;
+import com.barbersaas.weeklyschedule.enums.WeeklyScheduleMode;
 import jakarta.persistence.*;
 import jakarta.validation.constraints.NotNull;
 
@@ -48,6 +49,13 @@ public class WeeklyScheduleEntity {
 
     @Column(name = "working_day", nullable = false)
     private boolean workingDay;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "configuration_mode", nullable = false)
+    private WeeklyScheduleMode configurationMode = WeeklyScheduleMode.AUTO;
+
+    @Column(name = "default_duration_minutes", nullable = false)
+    private int defaultDurationMinutes = 30;
 
     public WeeklyScheduleEntity() {
     }
@@ -124,6 +132,11 @@ public class WeeklyScheduleEntity {
     public void setWorkingDay(boolean workingDay) {
         this.workingDay = workingDay;
     }
+
+    public WeeklyScheduleMode getConfigurationMode() { return configurationMode; }
+    public void setConfigurationMode(WeeklyScheduleMode configurationMode) { this.configurationMode = configurationMode; }
+    public int getDefaultDurationMinutes() { return defaultDurationMinutes; }
+    public void setDefaultDurationMinutes(int defaultDurationMinutes) { this.defaultDurationMinutes = defaultDurationMinutes; }
 
     @Override
     public String toString() {

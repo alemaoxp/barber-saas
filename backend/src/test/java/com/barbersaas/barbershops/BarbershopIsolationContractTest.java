@@ -13,6 +13,8 @@ import com.barbersaas.availabilityinterest.mapper.AvailabilityInterestMapper;
 import com.barbersaas.availabilityinterest.repository.AvailabilityInterestRepository;
 import com.barbersaas.availabilityinterest.service.AvailabilityInterestService;
 import com.barbersaas.availableslot.repository.AvailableSlotRepository;
+import com.barbersaas.availableslot.entity.AvailableSlotEntity;
+import com.barbersaas.availableslot.enums.AvailableSlotStatus;
 import com.barbersaas.availableslot.service.AvailableSlotService;
 import com.barbersaas.barbers.entity.BarberEntity;
 import com.barbersaas.barbers.mapper.BarberMapper;
@@ -105,6 +107,9 @@ class BarbershopIsolationContractTest {
 
     @Mock
     private AvailableSlotService availableSlotService;
+
+    @Mock
+    private AppointmentService pushAppointmentService;
 
     @Mock
     private AvailableSlotRepository availableSlotRepository;
@@ -248,7 +253,7 @@ class BarbershopIsolationContractTest {
     void adminBarberCannotCancelAppointmentFromAnotherBarbershop() {
         TenantFixture fixture = fixture();
         AppointmentService service = appointmentService(fixture);
-        when(appointmentRepository.findByIdAndBarberId(APPOINTMENT_B_ID, BARBER_A_ID))
+        when(appointmentRepository.findByIdAndBarberIdForUpdate(APPOINTMENT_B_ID, BARBER_A_ID))
                 .thenReturn(Optional.empty());
 
         assertThrows(NotFoundException.class,
@@ -260,7 +265,7 @@ class BarbershopIsolationContractTest {
     void adminBarberCannotUpdateAppointmentFromAnotherBarbershop() {
         TenantFixture fixture = fixture();
         AppointmentService service = appointmentService(fixture);
-        when(appointmentRepository.findByIdAndBarberId(APPOINTMENT_B_ID, BARBER_A_ID))
+        when(appointmentRepository.findByIdForUpdate(APPOINTMENT_B_ID))
                 .thenReturn(Optional.empty());
 
         assertThrows(NotFoundException.class,
@@ -299,7 +304,8 @@ class BarbershopIsolationContractTest {
                 availableSlotRepository,
                 customerRepository,
                 new AvailabilityInterestMapper(),
-                org.mockito.Mockito.mock(AppointmentService.class)
+                org.mockito.Mockito.mock(AppointmentService.class),
+                org.mockito.Mockito.mock(com.barbersaas.customeraccess.service.CustomerAccessSessionService.class)
         );
         CreateAvailabilityInterestRequest request = new CreateAvailabilityInterestRequest();
         request.setAppointmentId(APPOINTMENT_B_ID);
@@ -327,6 +333,8 @@ class BarbershopIsolationContractTest {
         ReflectionTestUtils.setField(slotB, "id", SLOT_B_ID);
         slotB.setCreatedAt(LocalDateTime.now());
 
+        when(availableSlotRepository.findBarberIdById(SLOT_B_ID))
+                .thenReturn(Optional.of(fixture.barberB.getId()));
         when(availabilityInterestRepository.findByIdForUpdate(interestA.getId()))
                 .thenReturn(Optional.of(interestA));
         when(availableSlotRepository.findByIdForUpdate(SLOT_B_ID))
@@ -340,7 +348,8 @@ class BarbershopIsolationContractTest {
                 availableSlotRepository,
                 customerRepository,
                 new AvailabilityInterestMapper(),
-                org.mockito.Mockito.mock(AppointmentService.class)
+                org.mockito.Mockito.mock(AppointmentService.class),
+                org.mockito.Mockito.mock(com.barbersaas.customeraccess.service.CustomerAccessSessionService.class)
         );
 
         assertThrows(BusinessException.class, () -> service.accept(
@@ -372,8 +381,16 @@ class BarbershopIsolationContractTest {
         )).thenReturn(List.of(interestB));
 
         when(barberRepository.findById(BARBER_A_ID)).thenReturn(Optional.of(fixture.barberA));
+        AvailableSlotEntity availableSlot = new AvailableSlotEntity(
+                fixture.barberA, event.availableDateTime());
+        ReflectionTestUtils.setField(availableSlot, "id", SLOT_B_ID);
+        availableSlot.setStatus(AvailableSlotStatus.AVAILABLE);
+        when(availableSlotService.findByIdForUpdate(SLOT_B_ID)).thenReturn(Optional.of(availableSlot));
+        when(pushAppointmentService.getAvailableSlots(BARBER_A_ID, event.availableDateTime().toLocalDate()))
+                .thenReturn(List.of(event.availableDateTime().toLocalTime()));
 
-        new AvailabilityPushNotifier(availabilityInterestRepository, pushTestService, barberRepository)
+        new AvailabilityPushNotifier(availabilityInterestRepository, pushTestService, barberRepository,
+                pushAppointmentService, availableSlotService)
                 .notifyEligibleCustomers(event);
 
         verifyNoInteractions(pushTestService);

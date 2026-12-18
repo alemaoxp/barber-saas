@@ -51,22 +51,24 @@ class AvailableSlotServiceTest {
     @Test
     void registerAvailableSlotShouldCreateAvailableSlot() {
         LocalDateTime dateTime = LocalDateTime.of(2026, 9, 2, 10, 0);
-        when(availableSlotRepository.findByBarberIdAndAvailableDateTime(
+        when(availableSlotRepository.findByBarberIdAndAvailableDateTimeForUpdate(
                 BARBER_ID,
                 dateTime
         )).thenReturn(Optional.empty());
         when(availableSlotRepository.save(any(AvailableSlotEntity.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
 
-        AvailableSlotEntity slot =
+        AvailableSlotService.AvailabilityRegistration registration =
                 availableSlotService.registerAvailableSlot(
                         barber,
                         dateTime
                 );
+        AvailableSlotEntity slot = registration.slot();
 
         assertSame(barber, slot.getBarber());
         assertEquals(dateTime, slot.getAvailableDateTime());
         assertEquals(AvailableSlotStatus.AVAILABLE, slot.getStatus());
+        org.junit.jupiter.api.Assertions.assertTrue(registration.becameAvailable());
         verify(availableSlotRepository).save(slot);
     }
 
@@ -79,23 +81,57 @@ class AvailableSlotServiceTest {
         LocalDateTime firstRelease = LocalDateTime.now().minusDays(1);
         existingSlot.setCreatedAt(firstRelease);
 
-        when(availableSlotRepository.findByBarberIdAndAvailableDateTime(
+        when(availableSlotRepository.findByBarberIdAndAvailableDateTimeForUpdate(
                 BARBER_ID,
                 dateTime
         )).thenReturn(Optional.of(existingSlot));
         when(availableSlotRepository.save(existingSlot))
                 .thenReturn(existingSlot);
 
-        AvailableSlotEntity slot =
+        AvailableSlotService.AvailabilityRegistration registration =
                 availableSlotService.registerAvailableSlot(
                         barber,
                         dateTime
                 );
+        AvailableSlotEntity slot = registration.slot();
 
         assertSame(existingSlot, slot);
+        org.junit.jupiter.api.Assertions.assertTrue(registration.becameAvailable());
         assertEquals(AvailableSlotStatus.AVAILABLE, slot.getStatus());
         org.junit.jupiter.api.Assertions.assertTrue(
                 slot.getCreatedAt().isAfter(firstRelease));
+        verify(availableSlotRepository).save(existingSlot);
+    }
+
+    @Test
+    void registeringAlreadyAvailableSlotDoesNotCreateANewAvailabilityTransition() {
+        LocalDateTime dateTime = LocalDateTime.of(2026, 9, 2, 10, 0);
+        AvailableSlotEntity existingSlot = new AvailableSlotEntity(barber, dateTime);
+        LocalDateTime originalCreatedAt = existingSlot.getCreatedAt();
+        when(availableSlotRepository.findByBarberIdAndAvailableDateTimeForUpdate(BARBER_ID, dateTime))
+                .thenReturn(Optional.of(existingSlot));
+
+        AvailableSlotService.AvailabilityRegistration registration =
+                availableSlotService.registerAvailableSlot(barber, dateTime);
+
+        assertSame(existingSlot, registration.slot());
+        assertEquals(AvailableSlotStatus.AVAILABLE, existingSlot.getStatus());
+        assertEquals(originalCreatedAt, existingSlot.getCreatedAt());
+        org.junit.jupiter.api.Assertions.assertFalse(registration.becameAvailable());
+        org.mockito.Mockito.verify(availableSlotRepository, org.mockito.Mockito.never()).save(any());
+    }
+
+    @Test
+    void bookingExistingAvailableSlotChangesItToBooked() {
+        LocalDateTime dateTime = LocalDateTime.of(2026, 9, 2, 10, 0);
+        AvailableSlotEntity existingSlot = new AvailableSlotEntity(barber, dateTime);
+        when(availableSlotRepository.findByBarberIdAndAvailableDateTimeForUpdate(BARBER_ID, dateTime))
+                .thenReturn(Optional.of(existingSlot));
+        when(availableSlotRepository.save(existingSlot)).thenReturn(existingSlot);
+
+        availableSlotService.markBookedIfPresent(BARBER_ID, dateTime);
+
+        assertEquals(AvailableSlotStatus.BOOKED, existingSlot.getStatus());
         verify(availableSlotRepository).save(existingSlot);
     }
 }

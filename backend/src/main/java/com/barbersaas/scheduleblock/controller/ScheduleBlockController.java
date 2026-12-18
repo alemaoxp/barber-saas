@@ -30,6 +30,14 @@ public class ScheduleBlockController {
                 .body(scheduleBlockService.create(barberId, request));
     }
 
+    @PostMapping("/date-adjustment")
+    public ResponseEntity<ScheduleBlockResponse> createDateAdjustment(
+            @PathVariable UUID barberId,
+            @Valid @RequestBody CreateScheduleBlockRequest request) {
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(scheduleBlockService.createDateAdjustment(barberId, request));
+    }
+
     @GetMapping
     public ResponseEntity<List<ScheduleBlockResponse>> findAll(
             @PathVariable UUID barberId) {

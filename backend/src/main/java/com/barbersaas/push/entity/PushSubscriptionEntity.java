@@ -33,6 +33,9 @@ public class PushSubscriptionEntity {
     @JoinColumn(name = "customer_id", nullable = false)
     private CustomerEntity customer;
 
+    @Column(name = "access_session_id")
+    private UUID accessSessionId;
+
     @Column(nullable = false, length = 2048)
     private String endpoint;
 
@@ -91,6 +94,10 @@ public class PushSubscriptionEntity {
     public void setCustomer(CustomerEntity customer) {
         this.customer = customer;
     }
+
+    public UUID getAccessSessionId() { return accessSessionId; }
+
+    public void setAccessSessionId(UUID accessSessionId) { this.accessSessionId = accessSessionId; }
 
     public String getEndpoint() {
         return endpoint;

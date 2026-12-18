@@ -9,6 +9,8 @@ import com.barbersaas.barberschedules.repository.BarberScheduleRepository;
 import com.barbersaas.barbershops.entity.BarbershopEntity;
 import com.barbersaas.barbershops.repository.BarbershopRepository;
 import com.barbersaas.weeklyschedule.entity.WeeklyScheduleEntity;
+import com.barbersaas.weeklyschedule.entity.WeeklyScheduleSlotEntity;
+import com.barbersaas.weeklyschedule.service.WeeklyScheduleService;
 import com.barbersaas.weeklyschedule.repository.WeeklyScheduleRepository;
 import jakarta.persistence.EntityManager;
 import org.slf4j.Logger;
@@ -183,7 +185,13 @@ public class BootstrapProvisioningService {
                     schedule, day, values.start(), values.end(), values.working());
             weekly.setBreakStartTime(values.breakStart());
             weekly.setBreakEndTime(values.breakEnd());
+            weekly.setDefaultDurationMinutes(WeeklyScheduleService.intervalMinutes(day));
             entityManager.persist(weekly);
+            if (weekly.isWorkingDay()) {
+                WeeklyScheduleService.generateAutomaticSlots(weekly.getStartTime(), weekly.getEndTime(),
+                        weekly.getDefaultDurationMinutes(), weekly.getBreakStartTime(), weekly.getBreakEndTime())
+                        .forEach(time -> entityManager.persist(new WeeklyScheduleSlotEntity(weekly, time)));
+            }
         });
         log.info("WeeklySchedules provisionados.");
     }

@@ -15,6 +15,8 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.CookieValue;
+import com.barbersaas.customeraccess.service.CustomerAccessCookie;
 
 import java.util.UUID;
 import java.util.List;
@@ -33,23 +35,26 @@ public class AvailabilityInterestController {
     @PostMapping
     public ResponseEntity<AvailabilityInterestResponse> create(
             @PathVariable UUID customerId,
-            @Valid @RequestBody CreateAvailabilityInterestRequest request) {
+            @Valid @RequestBody CreateAvailabilityInterestRequest request,
+            @CookieValue(name = CustomerAccessCookie.NAME, required = false) String sessionToken) {
         return ResponseEntity.status(HttpStatus.CREATED)
-                .body(availabilityInterestService.create(customerId, request));
+                .body(availabilityInterestService.createForSession(sessionToken, customerId, request));
     }
 
     @GetMapping("/{interestId}")
     public ResponseEntity<AvailabilityInterestResponse> findById(
             @PathVariable UUID customerId,
-            @PathVariable UUID interestId) {
-        return ResponseEntity.ok(availabilityInterestService.findById(customerId, interestId));
+            @PathVariable UUID interestId,
+            @CookieValue(name = CustomerAccessCookie.NAME, required = false) String sessionToken) {
+        return ResponseEntity.ok(availabilityInterestService.findByIdForSession(sessionToken, customerId, interestId));
     }
 
     @GetMapping("/active")
     public ResponseEntity<AvailabilityInterestResponse> findActive(
             @PathVariable UUID customerId,
-            @org.springframework.web.bind.annotation.RequestParam UUID appointmentId) {
-        return availabilityInterestService.findActive(customerId, appointmentId)
+            @org.springframework.web.bind.annotation.RequestParam UUID appointmentId,
+            @CookieValue(name = CustomerAccessCookie.NAME, required = false) String sessionToken) {
+        return availabilityInterestService.findActiveForSession(sessionToken, customerId, appointmentId)
                 .map(ResponseEntity::ok)
                 .orElseGet(() -> ResponseEntity.noContent().build());
     }
@@ -57,8 +62,9 @@ public class AvailabilityInterestController {
     @DeleteMapping("/{interestId}")
     public ResponseEntity<Void> cancel(
             @PathVariable UUID customerId,
-            @PathVariable UUID interestId) {
-        availabilityInterestService.cancel(customerId, interestId);
+            @PathVariable UUID interestId,
+            @CookieValue(name = CustomerAccessCookie.NAME, required = false) String sessionToken) {
+        availabilityInterestService.cancelForSession(sessionToken, customerId, interestId);
         return ResponseEntity.noContent().build();
     }
 
@@ -66,17 +72,20 @@ public class AvailabilityInterestController {
     public ResponseEntity<AvailabilityInterestResponse> accept(
             @PathVariable UUID customerId,
             @PathVariable UUID interestId,
-            @Valid @RequestBody AcceptAvailabilityInterestRequest request) {
+            @Valid @RequestBody AcceptAvailabilityInterestRequest request,
+            @CookieValue(name = CustomerAccessCookie.NAME, required = false) String sessionToken) {
         return ResponseEntity.ok(
-                availabilityInterestService.accept(customerId, interestId, request));
+                availabilityInterestService.acceptForSession(sessionToken, customerId, interestId, request));
     }
 
     @GetMapping("/{interestId}/opportunities")
     public ResponseEntity<List<AvailabilityOpportunityResponse>> findOpportunities(
             @PathVariable UUID customerId,
-            @PathVariable UUID interestId) {
+            @PathVariable UUID interestId,
+            @CookieValue(name = CustomerAccessCookie.NAME, required = false) String sessionToken) {
         return ResponseEntity.ok(
-                availabilityInterestService.findOpportunities(
+                availabilityInterestService.findOpportunitiesForSession(
+                        sessionToken,
                         customerId,
                         interestId
                 )

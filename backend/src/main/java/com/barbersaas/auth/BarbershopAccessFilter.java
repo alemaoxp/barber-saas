@@ -28,7 +28,11 @@ public class BarbershopAccessFilter extends OncePerRequestFilter {
             HttpServletRequest request,
             HttpServletResponse response,
             FilterChain filterChain) throws ServletException, IOException {
-        Matcher matcher = BARBER_PATH.matcher(request.getRequestURI());
+        String path = request.getServletPath();
+        if (path == null || path.isEmpty()) {
+            path = request.getRequestURI().substring(request.getContextPath().length());
+        }
+        Matcher matcher = BARBER_PATH.matcher(path);
         if (!matcher.matches()) {
             filterChain.doFilter(request, response);
             return;

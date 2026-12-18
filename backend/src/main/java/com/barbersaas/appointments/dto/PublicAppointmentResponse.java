@@ -8,17 +8,16 @@ import java.util.List;
 import java.util.UUID;
 
 public class PublicAppointmentResponse extends AppointmentResponse {
-    private String cancelToken;
+    private boolean remindersEnabled;
 
     public PublicAppointmentResponse() {}
 
     public PublicAppointmentResponse(UUID id, UUID customerId, List<UUID> serviceIds, BigDecimal totalPrice,
                                      LocalDateTime appointmentDateTime, AppointmentStatus status,
-                                     String notes, LocalDateTime createdAt, String cancelToken) {
+                                     String notes, LocalDateTime createdAt) {
         super(id, customerId, serviceIds, totalPrice, appointmentDateTime, status, notes, createdAt);
-        this.cancelToken = cancelToken;
     }
 
-    public String getCancelToken() { return cancelToken; }
-    public void setCancelToken(String cancelToken) { this.cancelToken = cancelToken; }
+    public boolean isRemindersEnabled() { return remindersEnabled; }
+    public void setRemindersEnabled(boolean remindersEnabled) { this.remindersEnabled = remindersEnabled; }
 }

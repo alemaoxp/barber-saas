@@ -3,6 +3,10 @@ package com.barbersaas.barberschedules.repository;
 import com.barbersaas.barberschedules.entity.BarberScheduleEntity;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Repository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+import jakarta.persistence.LockModeType;
 
 import java.util.Optional;
 import java.util.UUID;
@@ -16,6 +20,10 @@ public interface BarberScheduleRepository extends JpaRepository<BarberScheduleEn
      * @return Configuração de agenda do barbeiro, se existir
      */
     Optional<BarberScheduleEntity> findByBarberId(UUID barberId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select s from BarberScheduleEntity s where s.barber.id = :barberId")
+    Optional<BarberScheduleEntity> findByBarberIdForUpdate(@Param("barberId") UUID barberId);
 
     /**
      * Verifica se um barbeiro possui configuração de agenda.

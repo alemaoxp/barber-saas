@@ -15,6 +15,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.test.context.ActiveProfiles;
 
 import java.time.LocalDateTime;
 import java.math.BigDecimal;
@@ -31,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @SpringBootTest
+@ActiveProfiles("local")
 class AppointmentScheduledSlotIntegrationTest {
     private static final UUID BARBER_ID = UUID.fromString(
             "3700633c-35f1-4ab9-af18-c60f8eb23b45"
@@ -90,7 +92,8 @@ class AppointmentScheduledSlotIntegrationTest {
 
     @Test
     void concurrentSameSlotLeavesOneScheduledAppointment() throws Exception {
-        LocalDateTime slot = LocalDateTime.now().plusDays(5).withHour(10).withMinute(0).withSecond(0).withNano(0);
+        LocalDateTime slot = nextUnbookedSlot(
+                LocalDateTime.now().plusDays(5).withHour(10).withMinute(0).withSecond(0).withNano(0));
         List<InsertResult> results = runConcurrentInserts(slot, slot);
 
         assertEquals(1, results.stream().filter(InsertResult::success).count());
@@ -264,6 +267,13 @@ class AppointmentScheduledSlotIntegrationTest {
                 slot
         );
         return count == null ? 0 : count;
+    }
+
+    private LocalDateTime nextUnbookedSlot(LocalDateTime candidate) {
+        while (countScheduled(BARBER_ID, candidate) > 0) {
+            candidate = candidate.plusMinutes(30);
+        }
+        return candidate;
     }
 
     private record InsertResult(boolean success, Exception exception) {

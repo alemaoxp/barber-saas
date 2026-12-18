@@ -22,6 +22,9 @@ public class WebConfig implements WebMvcConfigurer {
                 .map(String::trim)
                 .filter(origin -> !origin.isEmpty())
                 .toList();
+        if (this.allowedOriginPatterns.contains("*")) {
+            throw new IllegalArgumentException("Credentialed CORS requires explicit origin patterns.");
+        }
     }
 
     CorsConfiguration corsConfiguration() {
@@ -30,6 +33,8 @@ public class WebConfig implements WebMvcConfigurer {
         configuration.setAllowedMethods(List.of(
                 "GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         configuration.setAllowedHeaders(List.of("Content-Type", "Authorization"));
+        configuration.setExposedHeaders(List.of("Retry-After"));
+        configuration.setAllowCredentials(true);
         configuration.setMaxAge(3600L);
         return configuration;
     }
@@ -41,6 +46,8 @@ public class WebConfig implements WebMvcConfigurer {
                 .allowedOriginPatterns(configuration.getAllowedOriginPatterns().toArray(String[]::new))
                 .allowedMethods(configuration.getAllowedMethods().toArray(String[]::new))
                 .allowedHeaders(configuration.getAllowedHeaders().toArray(String[]::new))
+                .exposedHeaders("Retry-After")
+                .allowCredentials(true)
                 .maxAge(3600);
     }
 }

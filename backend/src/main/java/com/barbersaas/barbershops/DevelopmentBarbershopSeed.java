@@ -11,6 +11,9 @@ import com.barbersaas.auth.entity.AdminUserEntity;
 import com.barbersaas.auth.repository.AdminUserRepository;
 import com.barbersaas.weeklyschedule.entity.WeeklyScheduleEntity;
 import com.barbersaas.weeklyschedule.repository.WeeklyScheduleRepository;
+import com.barbersaas.weeklyschedule.entity.WeeklyScheduleSlotEntity;
+import com.barbersaas.weeklyschedule.repository.WeeklyScheduleSlotRepository;
+import com.barbersaas.weeklyschedule.service.WeeklyScheduleService;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.annotation.Profile;
@@ -37,6 +40,7 @@ class DevelopmentBarbershopSeed implements ApplicationRunner {
     private final BarberRepository barbers;
     private final BarberScheduleRepository barberSchedules;
     private final WeeklyScheduleRepository weeklySchedules;
+    private final WeeklyScheduleSlotRepository weeklySlots;
     private final JdbcTemplate jdbcTemplate;
     private final AdminUserRepository adminUsers;
     private final PasswordEncoder passwordEncoder;
@@ -47,6 +51,7 @@ class DevelopmentBarbershopSeed implements ApplicationRunner {
             BarberRepository barbers,
             BarberScheduleRepository barberSchedules,
             WeeklyScheduleRepository weeklySchedules,
+            WeeklyScheduleSlotRepository weeklySlots,
             JdbcTemplate jdbcTemplate,
             AdminUserRepository adminUsers,
             PasswordEncoder passwordEncoder,
@@ -55,6 +60,7 @@ class DevelopmentBarbershopSeed implements ApplicationRunner {
         this.barbers = barbers;
         this.barberSchedules = barberSchedules;
         this.weeklySchedules = weeklySchedules;
+        this.weeklySlots = weeklySlots;
         this.jdbcTemplate = jdbcTemplate;
         this.adminUsers = adminUsers;
         this.passwordEncoder = passwordEncoder;
@@ -150,7 +156,15 @@ class DevelopmentBarbershopSeed implements ApplicationRunner {
         }
 
         if (!missingSchedules.isEmpty()) {
-            weeklySchedules.saveAll(missingSchedules);
+            List<WeeklyScheduleEntity> saved = weeklySchedules.saveAll(missingSchedules);
+            for (WeeklyScheduleEntity day : saved) {
+                if (!day.isWorkingDay()) continue;
+                day.setDefaultDurationMinutes(WeeklyScheduleService.intervalMinutes(day.getDayOfWeek()));
+                weeklySchedules.save(day);
+                var times = WeeklyScheduleService.generateAutomaticSlots(day.getStartTime(), day.getEndTime(),
+                        day.getDefaultDurationMinutes(), day.getBreakStartTime(), day.getBreakEndTime());
+                weeklySlots.saveAll(times.stream().map(time -> new WeeklyScheduleSlotEntity(day, time)).toList());
+            }
         }
     }
 
@@ -184,6 +198,7 @@ class DevelopmentBarbershopSeed implements ApplicationRunner {
                 );
         weeklySchedule.setBreakStartTime(LocalTime.NOON);
         weeklySchedule.setBreakEndTime(LocalTime.of(14, 0));
+        weeklySchedule.setDefaultDurationMinutes(WeeklyScheduleService.intervalMinutes(dayOfWeek));
         return weeklySchedule;
     }
 }

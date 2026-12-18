@@ -1,6 +1,7 @@
 package com.barbersaas.scheduleblock.entity;
 
 import com.barbersaas.barberschedules.entity.BarberScheduleEntity;
+import com.barbersaas.scheduleblock.enums.ScheduleBlockOrigin;
 import jakarta.persistence.*;
 
 import java.time.LocalDateTime;
@@ -29,6 +30,10 @@ public class ScheduleBlockEntity {
 
     @Column(nullable = false)
     private LocalDateTime createdAt = LocalDateTime.now();
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false)
+    private ScheduleBlockOrigin origin = ScheduleBlockOrigin.GENERAL;
 
     public ScheduleBlockEntity() {
     }
@@ -86,6 +91,9 @@ public class ScheduleBlockEntity {
     public LocalDateTime getCreatedAt() {
         return createdAt;
     }
+
+    public ScheduleBlockOrigin getOrigin() { return origin; }
+    public void setOrigin(ScheduleBlockOrigin origin) { this.origin = origin; }
 
     public void setCreatedAt(LocalDateTime createdAt) {
         this.createdAt = createdAt;

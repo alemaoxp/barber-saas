@@ -2,6 +2,8 @@ package com.barbersaas.weeklyschedule.dto;
 
 import java.time.DayOfWeek;
 import java.time.LocalTime;
+import java.util.List;
+import com.barbersaas.weeklyschedule.enums.WeeklyScheduleMode;
 
 public class WeeklyScheduleDayDto {
 
@@ -11,6 +13,9 @@ public class WeeklyScheduleDayDto {
     private LocalTime endTime;
     private LocalTime breakStartTime;
     private LocalTime breakEndTime;
+    private WeeklyScheduleMode configurationMode = WeeklyScheduleMode.AUTO;
+    private int defaultDurationMinutes = 30;
+    private List<LocalTime> slots;
 
     public WeeklyScheduleDayDto() {
     }
@@ -77,6 +82,13 @@ public class WeeklyScheduleDayDto {
     public void setBreakEndTime(LocalTime breakEndTime) {
         this.breakEndTime = breakEndTime;
     }
+
+    public WeeklyScheduleMode getConfigurationMode() { return configurationMode; }
+    public void setConfigurationMode(WeeklyScheduleMode value) { this.configurationMode = value; }
+    public int getDefaultDurationMinutes() { return defaultDurationMinutes; }
+    public void setDefaultDurationMinutes(int value) { this.defaultDurationMinutes = value; }
+    public List<LocalTime> getSlots() { return slots; }
+    public void setSlots(List<LocalTime> value) { this.slots = value == null ? null : List.copyOf(value); }
 
     @Override
     public String toString() {

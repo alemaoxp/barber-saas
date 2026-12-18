@@ -11,6 +11,8 @@ import com.barbersaas.auth.entity.AdminUserEntity;
 import com.barbersaas.auth.repository.AdminUserRepository;
 import com.barbersaas.weeklyschedule.entity.WeeklyScheduleEntity;
 import com.barbersaas.weeklyschedule.repository.WeeklyScheduleRepository;
+import com.barbersaas.weeklyschedule.entity.WeeklyScheduleSlotEntity;
+import com.barbersaas.weeklyschedule.repository.WeeklyScheduleSlotRepository;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -38,6 +40,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.times;
 
 class DevelopmentBarbershopSeedTest {
 
@@ -49,6 +52,7 @@ class DevelopmentBarbershopSeedTest {
                 mock(BarberScheduleRepository.class);
         WeeklyScheduleRepository weeklySchedules =
                 mock(WeeklyScheduleRepository.class);
+        WeeklyScheduleSlotRepository weeklySlots = mock(WeeklyScheduleSlotRepository.class);
         JdbcTemplate jdbcTemplate = mock(JdbcTemplate.class);
         BarbershopEntity shop =
                 new BarbershopEntity(
@@ -83,12 +87,14 @@ class DevelopmentBarbershopSeedTest {
                 .thenReturn(schedule);
         when(weeklySchedules.findByBarberScheduleIdOrderByDayOfWeek(schedule.getId()))
                 .thenReturn(List.of());
+        when(weeklySchedules.saveAll(anyList())).thenAnswer(invocation -> invocation.getArgument(0));
 
         new DevelopmentBarbershopSeed(
                 barbershops,
                 barbers,
                 barberSchedules,
                 weeklySchedules,
+                weeklySlots,
                 jdbcTemplate,
                 mock(AdminUserRepository.class),
                 mock(PasswordEncoder.class),
@@ -106,6 +112,7 @@ class DevelopmentBarbershopSeedTest {
                 eq(DevelopmentBarbershopSeed.JHOW_CORTES_ID)
         );
         verify(weeklySchedules).saveAll(anyList());
+        verify(weeklySlots, times(5)).saveAll(anyList());
     }
 
     @Test
@@ -116,6 +123,7 @@ class DevelopmentBarbershopSeedTest {
                 mock(BarberScheduleRepository.class);
         WeeklyScheduleRepository weeklySchedules =
                 mock(WeeklyScheduleRepository.class);
+        WeeklyScheduleSlotRepository weeklySlots = mock(WeeklyScheduleSlotRepository.class);
         JdbcTemplate jdbcTemplate = mock(JdbcTemplate.class);
         BarbershopEntity shop =
                 new BarbershopEntity(
@@ -148,12 +156,14 @@ class DevelopmentBarbershopSeedTest {
                 .thenReturn(schedule);
         when(weeklySchedules.findByBarberScheduleIdOrderByDayOfWeek(schedule.getId()))
                 .thenReturn(List.of());
+        when(weeklySchedules.saveAll(anyList())).thenAnswer(invocation -> invocation.getArgument(0));
 
         new DevelopmentBarbershopSeed(
                 barbershops,
                 barbers,
                 barberSchedules,
                 weeklySchedules,
+                weeklySlots,
                 jdbcTemplate,
                 mock(AdminUserRepository.class),
                 mock(PasswordEncoder.class),
@@ -208,6 +218,14 @@ class DevelopmentBarbershopSeedTest {
         assertFalse(sunday.isWorkingDay());
         assertEquals(null, sunday.getStartTime());
         assertEquals(null, sunday.getEndTime());
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Iterable<WeeklyScheduleSlotEntity>> slotsCaptor =
+                ArgumentCaptor.forClass(Iterable.class);
+        verify(weeklySlots, times(5)).saveAll(slotsCaptor.capture());
+        assertEquals(List.of(12L, 16L, 16L, 16L, 16L), slotsCaptor.getAllValues().stream()
+                .map(values -> StreamSupport.stream(values.spliterator(), false).count())
+                .sorted()
+                .toList());
     }
 
     @Test
@@ -218,6 +236,7 @@ class DevelopmentBarbershopSeedTest {
                 mock(BarberScheduleRepository.class);
         WeeklyScheduleRepository weeklySchedules =
                 mock(WeeklyScheduleRepository.class);
+        WeeklyScheduleSlotRepository weeklySlots = mock(WeeklyScheduleSlotRepository.class);
         JdbcTemplate jdbcTemplate = mock(JdbcTemplate.class);
         BarbershopEntity shop =
                 new BarbershopEntity(
@@ -260,6 +279,7 @@ class DevelopmentBarbershopSeedTest {
                 barbers,
                 barberSchedules,
                 weeklySchedules,
+                weeklySlots,
                 jdbcTemplate,
                 mock(AdminUserRepository.class),
                 mock(PasswordEncoder.class),
@@ -268,6 +288,7 @@ class DevelopmentBarbershopSeedTest {
 
         verifyNoInteractions(jdbcTemplate);
         verify(weeklySchedules, never()).saveAll(anyList());
+        verifyNoInteractions(weeklySlots);
     }
 
     @Test
@@ -278,6 +299,7 @@ class DevelopmentBarbershopSeedTest {
                 mock(BarberScheduleRepository.class);
         WeeklyScheduleRepository weeklySchedules =
                 mock(WeeklyScheduleRepository.class);
+        WeeklyScheduleSlotRepository weeklySlots = mock(WeeklyScheduleSlotRepository.class);
         JdbcTemplate jdbcTemplate = mock(JdbcTemplate.class);
         AdminUserRepository adminUsers = mock(AdminUserRepository.class);
         PasswordEncoder passwordEncoder = mock(PasswordEncoder.class);
@@ -324,6 +346,7 @@ class DevelopmentBarbershopSeedTest {
                 barbers,
                 barberSchedules,
                 weeklySchedules,
+                weeklySlots,
                 jdbcTemplate,
                 adminUsers,
                 passwordEncoder,

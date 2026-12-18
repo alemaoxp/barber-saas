@@ -5,7 +5,7 @@ spring:
   datasource:
     url: jdbc:postgresql://localhost:5433/barberdb
     username: barber
-    password: barber123
+    password: ${DB_PASSWORD}
     driver-class-name: org.postgresql.Driver
 
   jpa:
@@ -24,9 +24,13 @@ spring:
 app:
   cors:
     allowed-origin-patterns: http://localhost:*,http://127.0.0.1:*
+  customer-access:
+    cookie-secure: false
 
 # Development-only Web Push probe. Never enable these endpoints in production.
 push:
+  reminders:
+    scheduler-enabled: ${PUSH_REMINDERS_SCHEDULER_ENABLED:false}
   enabled: ${PUSH_ENABLED:${PUSH_TEST_ENABLED:false}}
   vapid-public-key: ${PUSH_VAPID_PUBLIC_KEY:${PUSH_TEST_VAPID_PUBLIC_KEY:}}
   vapid-private-key: ${PUSH_VAPID_PRIVATE_KEY:${PUSH_TEST_VAPID_PRIVATE_KEY:}}

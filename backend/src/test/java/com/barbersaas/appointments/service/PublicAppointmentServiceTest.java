@@ -5,9 +5,12 @@ import com.barbersaas.appointments.dto.CreatePublicAppointmentRequest;
 import com.barbersaas.appointments.dto.PublicAppointmentResponse;
 import com.barbersaas.customers.entity.CustomerEntity;
 import com.barbersaas.customers.repository.CustomerRepository;
+import com.barbersaas.appointments.entity.AppointmentEntity;
+import com.barbersaas.appointments.repository.AppointmentRepository;
 import com.barbersaas.barbers.repository.BarberRepository;
 import com.barbersaas.barbers.entity.BarberEntity;
 import com.barbersaas.barbershops.entity.BarbershopEntity;
+import com.barbersaas.customeraccess.service.CustomerAccessSessionService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -34,10 +37,13 @@ class PublicAppointmentServiceTest {
     @Mock private AppointmentService appointmentService;
     @Mock private CustomerRepository customerRepository;
     @Mock private BarberRepository barberRepository;
+    @Mock private AppointmentRepository appointmentRepository;
+    @Mock private CustomerAccessSessionService sessions;
 
     @Test
     void createsAnActiveCustomerWhenPhoneIsUnknown() {
-        PublicAppointmentService service = new PublicAppointmentService(appointmentService, customerRepository, barberRepository);
+        PublicAppointmentService service = new PublicAppointmentService(
+                appointmentService, customerRepository, barberRepository, appointmentRepository, sessions);
         CreatePublicAppointmentRequest request = new CreatePublicAppointmentRequest();
         request.setCustomerName("Ana");
         request.setCustomerPhone("(11) 99999-9999");
@@ -54,13 +60,21 @@ class PublicAppointmentServiceTest {
             ReflectionTestUtils.setField(customer, "id", CUSTOMER_ID);
             return customer;
         });
+        PublicAppointmentResponse response = new PublicAppointmentResponse();
+        response.setId(UUID.randomUUID());
         when(appointmentService.createPublic(eq(BARBER_ID), any(CreateAppointmentRequest.class)))
-                .thenReturn(new PublicAppointmentResponse());
+                .thenReturn(response);
+        AppointmentEntity appointment = org.mockito.Mockito.mock(AppointmentEntity.class);
+        when(appointmentRepository.findById(response.getId())).thenReturn(Optional.of(appointment));
+        when(sessions.issueForBooking(eq(shop.getId()), any(CustomerEntity.class), any(AppointmentEntity.class), eq(null)))
+                .thenReturn(new com.barbersaas.customeraccess.service.IssuedCustomerAccessSession(
+                        UUID.randomUUID(), CUSTOMER_ID, shop.getId(), "opaque-session-token"));
 
-        service.createPublicAppointment(BARBER_ID, request);
+        service.createPublicAppointment(BARBER_ID, request, null);
 
         ArgumentCaptor<CustomerEntity> customer = ArgumentCaptor.forClass(CustomerEntity.class);
         verify(customerRepository).save(customer.capture());
         assertTrue(customer.getValue().getActive());
     }
+
 }

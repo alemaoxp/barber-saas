@@ -82,7 +82,8 @@ class BarbershopIsolationTest {
         var appointments = mock(com.barbersaas.appointments.repository.AppointmentRepository.class);
         com.barbersaas.appointments.entity.AppointmentEntity appointment = new com.barbersaas.appointments.entity.AppointmentEntity();
         ReflectionTestUtils.setField(appointment, "id", UUID.randomUUID());
-        when(appointments.findByIdAndBarberId(any(), org.mockito.ArgumentMatchers.eq(BARBER_ID))).thenReturn(Optional.of(appointment));
+        appointment.setBarber(barber);
+        when(appointments.findByIdForUpdate(any())).thenReturn(Optional.of(appointment));
         return new AppointmentService(appointments, customers, barbers, serviceRepository, new com.barbersaas.appointments.mapper.AppointmentMapper(), mock(), mock(), mock(), mock());
     }
 

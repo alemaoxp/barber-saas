@@ -1,10 +1,6 @@
 spring:
   application:
     name: barber-saas-backend
-
-  profiles:
-    default: local
-
   jpa:
     properties:
       hibernate:
@@ -16,5 +12,23 @@ spring:
     time-zone: ${APP_TIMEZONE:America/Sao_Paulo}
     date-format: yyyy-MM-dd HH:mm:ss
 
+fixed-appointments:
+  materializer:
+    enabled: ${FIXED_APPOINTMENTS_MATERIALIZER_ENABLED:true}
+
 server:
   port: ${PORT:${SERVER_PORT:8080}}
+
+admin:
+  auth:
+    rate-limit:
+      ip-max-attempts: ${ADMIN_LOGIN_MAX_ATTEMPTS:10}
+      window-minutes: ${ADMIN_LOGIN_WINDOW_MINUTES:15}
+      pair-failure-threshold: ${ADMIN_LOGIN_PAIR_FAILURE_THRESHOLD:5}
+      initial-cooldown-seconds: ${ADMIN_LOGIN_INITIAL_COOLDOWN_SECONDS:30}
+      max-cooldown-seconds: ${ADMIN_LOGIN_MAX_COOLDOWN_SECONDS:900}
+
+app:
+  client-ip:
+    forwarded-header: ${CLIENT_IP_HEADER:X-Forwarded-For}
+    trusted-proxies: ${CLIENT_IP_TRUSTED_PROXIES:}

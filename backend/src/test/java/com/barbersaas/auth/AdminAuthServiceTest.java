@@ -20,9 +20,10 @@ import static org.mockito.Mockito.*;
 class AdminAuthServiceTest {
     private final AdminUserRepository users = mock(AdminUserRepository.class);
     private final AdminSessionRepository sessions = mock(AdminSessionRepository.class);
-    private final PasswordEncoder encoder = new BCryptPasswordEncoder();
+    private final PasswordEncoder encoder = spy(new BCryptPasswordEncoder());
     private final AdminAuthProperties properties = new AdminAuthProperties();
-    private final AdminAuthService auth = new AdminAuthService(users, sessions, encoder, properties);
+    private final AdminLoginRateLimiter rateLimiter = mock(AdminLoginRateLimiter.class);
+    private final AdminAuthService auth = new AdminAuthService(users, sessions, encoder, properties, rateLimiter);
 
     @Test
     void loginShouldCreateSessionWithOnlyTokenHashPersisted() {
@@ -30,7 +31,7 @@ class AdminAuthServiceTest {
         when(users.findByEmailIgnoreCase("admin@example.com")).thenReturn(Optional.of(user));
         when(sessions.save(any(AdminSessionEntity.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-        var response = auth.login("admin@example.com", "secret");
+        var response = auth.login("admin@example.com", "secret", "127.0.0.1");
 
         assertNotNull(response.token());
         assertEquals("Admin", response.user().name());
@@ -39,6 +40,7 @@ class AdminAuthServiceTest {
                         && session.getTokenHash().length() == 64
                         && session.getExpiresAt().isAfter(LocalDateTime.now())
         ));
+        verify(rateLimiter).recordSuccess("admin@example.com", "127.0.0.1");
     }
 
     @Test
@@ -50,11 +52,33 @@ class AdminAuthServiceTest {
         when(users.findByEmailIgnoreCase("inactive@example.com")).thenReturn(Optional.of(inactive));
 
         assertEquals("Credenciais inválidas.", assertThrows(AdminAuthException.class,
-                () -> auth.login("missing@example.com", "secret")).getMessage());
+                () -> auth.login("missing@example.com", "secret", "127.0.0.1")).getMessage());
         assertEquals("Credenciais inválidas.", assertThrows(AdminAuthException.class,
-                () -> auth.login("admin@example.com", "wrong")).getMessage());
+                () -> auth.login("admin@example.com", "wrong", "127.0.0.1")).getMessage());
         assertEquals("Credenciais inválidas.", assertThrows(AdminAuthException.class,
-                () -> auth.login("inactive@example.com", "secret")).getMessage());
+                () -> auth.login("inactive@example.com", "secret", "127.0.0.1")).getMessage());
+        verify(rateLimiter, times(3)).recordFailure(anyString(), eq("127.0.0.1"));
+    }
+
+    @Test
+    void loginShouldPerformBcryptComparisonForUnknownEmail() {
+        when(users.findByEmailIgnoreCase("missing@example.com")).thenReturn(Optional.empty());
+
+        assertEquals("Credenciais inválidas.", assertThrows(AdminAuthException.class,
+                () -> auth.login("missing@example.com", "secret", "127.0.0.1")).getMessage());
+
+        verify(encoder).matches(eq("secret"), argThat(hash -> hash != null && hash.startsWith("$2")));
+        verify(rateLimiter).recordFailure("missing@example.com", "127.0.0.1");
+    }
+
+    @Test
+    void rateLimitStorageFailureIsNotConvertedToInvalidCredentials() {
+        doThrow(new AdminLoginRateLimitStorageException(new IllegalStateException("storage failure")))
+                .when(rateLimiter).ensurePairNotCoolingDown("admin@example.com", "127.0.0.1");
+
+        assertThrows(AdminLoginRateLimitStorageException.class,
+                () -> auth.login("admin@example.com", "secret", "127.0.0.1"));
+        verify(users, never()).findByEmailIgnoreCase(anyString());
     }
 
     @Test

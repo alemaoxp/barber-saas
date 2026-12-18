@@ -11,6 +11,8 @@ import com.barbersaas.appointments.enums.AppointmentStatus;
 import com.barbersaas.appointments.mapper.AppointmentMapper;
 import com.barbersaas.appointments.repository.AppointmentRepository;
 import com.barbersaas.availableslot.service.AvailableSlotService;
+import com.barbersaas.availabilityinterest.enums.AvailabilityInterestStatus;
+import com.barbersaas.availabilityinterest.repository.AvailabilityInterestRepository;
 import com.barbersaas.barbers.entity.BarberEntity;
 import com.barbersaas.barbers.repository.BarberRepository;
 import com.barbersaas.barbershops.entity.BarbershopEntity;
@@ -101,6 +103,9 @@ class AppointmentServiceTest {
     @Mock
     private ApplicationEventPublisher eventPublisher;
 
+    @Mock
+    private AvailabilityInterestRepository availabilityInterestRepository;
+
     private AppointmentService appointmentService;
     private BarberEntity barber;
     private CustomerEntity customer;
@@ -122,7 +127,11 @@ class AppointmentServiceTest {
                 Clock.fixed(
                         TEST_NOW.atZone(ZoneId.systemDefault()).toInstant(),
                         ZoneId.systemDefault()
-                )
+                ),
+                null,
+                null,
+                null,
+                availabilityInterestRepository
         );
 
         barber = barber();
@@ -144,11 +153,25 @@ class AppointmentServiceTest {
                 .thenAnswer(invocation -> invocation.getArgument(0));
         lenient().when(weeklyScheduleService.getMaxBookingDays(BARBER_ID))
                 .thenReturn(365);
+        lenient().when(weeklyScheduleService.getReservationDurationMinutes(eq(BARBER_ID), any()))
+                .thenAnswer(invocation -> WeeklyScheduleService.intervalMinutes(
+                        ((LocalDateTime) invocation.getArgument(1)).getDayOfWeek()));
+        lenient().when(weeklyScheduleService.getSlots(eq(BARBER_ID), any()))
+                .thenAnswer(invocation -> {
+                    DayOfWeek day = invocation.getArgument(1);
+                    WeeklyScheduleEntity schedule = weeklyScheduleService.getSchedule(BARBER_ID, day);
+                    return schedule == null || !schedule.isWorkingDay()
+                            ? List.of()
+                            : WeeklyScheduleService.generateFixedSlots(schedule,
+                                    WeeklyScheduleService.intervalMinutes(day));
+                });
         lenient().when(appointmentRepository.findByBarberIdAndAppointmentDateTimeBetween(
                 eq(BARBER_ID),
                 any(),
                 any()
         )).thenReturn(List.of());
+        lenient().when(availabilityInterestRepository.findByAppointmentIdAndStatusForUpdate(
+                any(), eq(AvailabilityInterestStatus.ACTIVE))).thenReturn(List.of());
     }
 
     @Test
@@ -319,7 +342,7 @@ class AppointmentServiceTest {
         LocalDateTime dateTime = LocalDateTime.of(2026, 9, 2, 10, 0);
         when(appointmentRepository.findByBarberIdAndAppointmentDateTimeBetween(
                 eq(BARBER_ID),
-                eq(dateTime.minusHours(8)),
+                eq(dateTime.minusDays(1)),
                 eq(dateTime.plusMinutes(30))
         )).thenReturn(List.of(existingAppointment(dateTime, 40, AppointmentStatus.SCHEDULED)));
 
@@ -337,7 +360,7 @@ class AppointmentServiceTest {
         LocalDateTime dateTime = LocalDateTime.of(2026, 9, 2, 10, 0);
         when(appointmentRepository.findByBarberIdAndAppointmentDateTimeBetween(
                 eq(BARBER_ID),
-                eq(dateTime.minusHours(8)),
+                eq(dateTime.minusDays(1)),
                 eq(dateTime.plusMinutes(30))
         )).thenReturn(List.of(existingAppointment(dateTime, 40, AppointmentStatus.CANCELED)));
 
@@ -345,7 +368,7 @@ class AppointmentServiceTest {
     }
 
     @Test
-    void updateShouldIgnoreOwnAppointmentWhenCheckingConflicts() {
+    void editingServicesAtSameTimeKeepsExistingDurationSnapshot() {
         LocalDateTime dateTime = LocalDateTime.of(2026, 9, 2, 10, 0);
         AppointmentEntity appointment =
                 existingAppointment(
@@ -355,16 +378,7 @@ class AppointmentServiceTest {
                 );
         ReflectionTestUtils.setField(appointment, "id", APPOINTMENT_ID);
 
-        when(appointmentRepository.findByIdAndBarberId(
-                APPOINTMENT_ID,
-                BARBER_ID
-        )).thenReturn(Optional.of(appointment));
-        when(appointmentRepository.findByBarberIdAndAppointmentDateTimeBetween(
-                eq(BARBER_ID),
-                eq(dateTime.minusHours(8)),
-                eq(dateTime.plusMinutes(30))
-        )).thenReturn(List.of(appointment));
-
+        when(appointmentRepository.findByIdForUpdate(APPOINTMENT_ID)).thenReturn(Optional.of(appointment));
         assertDoesNotThrow(
                 () -> appointmentService.update(
                         BARBER_ID,
@@ -377,6 +391,7 @@ class AppointmentServiceTest {
                         )
                 )
         );
+        assertEquals(40, appointment.getReservedDurationMinutes());
     }
 
     @Test
@@ -388,13 +403,8 @@ class AppointmentServiceTest {
                 AppointmentStatus.SCHEDULED
         );
         ReflectionTestUtils.setField(appointment, "id", APPOINTMENT_ID);
-        when(appointmentRepository.findByIdAndBarberId(APPOINTMENT_ID, BARBER_ID))
+        when(appointmentRepository.findByIdForUpdate(APPOINTMENT_ID))
                 .thenReturn(Optional.of(appointment));
-        when(appointmentRepository.findByBarberIdAndAppointmentDateTimeBetween(
-                eq(BARBER_ID),
-                eq(dateTime.minusHours(8)),
-                eq(dateTime.plusMinutes(30))
-        )).thenReturn(List.of(appointment));
         when(appointmentRepository.saveAndFlush(any(AppointmentEntity.class)))
                 .thenThrow(new DataIntegrityViolationException(
                         "ux_appointments_scheduled_slot"
@@ -439,22 +449,16 @@ class AppointmentServiceTest {
     }
 
     @Test
-    void publicCreateShouldReturnCancelToken() {
+    void publicCreateDoesNotExposeCancelToken() throws Exception {
         LocalDateTime dateTime =
                 LocalDateTime.of(2026, 9, 2, 11, 0);
 
-        assertNotNull(
-                appointmentService.createPublic(
-                                BARBER_ID,
-                                new CreateAppointmentRequest(
-                                        CUSTOMER_ID,
-                                        List.of(SERVICE_ID),
-                                        dateTime,
-                                        "teste"
-                                )
-                        )
-                        .getCancelToken()
-        );
+        var response = appointmentService.createPublic(
+                BARBER_ID,
+                new CreateAppointmentRequest(CUSTOMER_ID, List.of(SERVICE_ID), dateTime, "teste"));
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper()
+                .registerModule(new com.fasterxml.jackson.datatype.jsr310.JavaTimeModule());
+        assertFalse(mapper.valueToTree(response).has("cancelToken"));
     }
 
     @Test
@@ -480,6 +484,7 @@ class AppointmentServiceTest {
     @Test
     void cancelScheduledAppointmentShouldCreateAvailableSlot() {
         LocalDateTime dateTime = LocalDateTime.of(2026, 9, 2, 10, 0);
+        stubCancellationAvailability(dateTime);
         AppointmentEntity appointment =
                 existingAppointment(
                         dateTime,
@@ -487,21 +492,25 @@ class AppointmentServiceTest {
                         AppointmentStatus.SCHEDULED
                 );
 
-        when(appointmentRepository.findByCancelToken(
-                APPOINTMENT_ID.toString()
-        )).thenReturn(Optional.of(appointment));
+        when(appointmentRepository.findCancellationReferenceByCancelToken(APPOINTMENT_ID.toString()))
+                .thenReturn(Optional.of(new AppointmentRepository.AppointmentCancellationReference() {
+                    public UUID getAppointmentId() { return APPOINTMENT_ID; }
+                    public UUID getBarberId() { return BARBER_ID; }
+                }));
+        when(appointmentRepository.findByIdAndBarberIdForUpdate(APPOINTMENT_ID, BARBER_ID))
+                .thenReturn(Optional.of(appointment));
         com.barbersaas.availableslot.entity.AvailableSlotEntity availableSlot =
                 new com.barbersaas.availableslot.entity.AvailableSlotEntity(barber, dateTime);
         ReflectionTestUtils.setField(availableSlot, "id", AVAILABLE_SLOT_ID);
-        when(availableSlotService.registerAvailableSlot(barber, dateTime))
-                .thenReturn(availableSlot);
+        when(availableSlotService.recordNewAvailability(barber, dateTime))
+                .thenReturn(new AvailableSlotService.AvailabilityRegistration(availableSlot, true));
 
         appointmentService.cancelByToken(APPOINTMENT_ID);
 
         assertEquals(AppointmentStatus.CANCELED,
                 appointment.getStatus());
-        verify(appointmentRepository).save(appointment);
-        verify(availableSlotService).registerAvailableSlot(
+        verify(appointmentRepository).saveAndFlush(appointment);
+        verify(availableSlotService).recordNewAvailability(
                 barber,
                 dateTime
         );
@@ -515,23 +524,24 @@ class AppointmentServiceTest {
     @Test
     void adminCancelScheduledAppointmentShouldUseTheSameAvailableSlotFlow() {
         LocalDateTime dateTime = LocalDateTime.of(2026, 9, 2, 10, 0);
+        stubCancellationAvailability(dateTime);
         AppointmentEntity appointment = existingAppointment(
                 dateTime, 40, AppointmentStatus.SCHEDULED);
 
-        when(appointmentRepository.findByIdAndBarberId(APPOINTMENT_ID, BARBER_ID))
+        when(appointmentRepository.findByIdAndBarberIdForUpdate(APPOINTMENT_ID, BARBER_ID))
                 .thenReturn(Optional.of(appointment));
         com.barbersaas.availableslot.entity.AvailableSlotEntity availableSlot =
                 new com.barbersaas.availableslot.entity.AvailableSlotEntity(barber, dateTime);
         ReflectionTestUtils.setField(availableSlot, "id", AVAILABLE_SLOT_ID);
-        when(availableSlotService.registerAvailableSlot(barber, dateTime))
-                .thenReturn(availableSlot);
+        when(availableSlotService.recordNewAvailability(barber, dateTime))
+                .thenReturn(new AvailableSlotService.AvailabilityRegistration(availableSlot, true));
 
         appointmentService.delete(BARBER_ID, APPOINTMENT_ID);
 
         assertEquals(AppointmentStatus.CANCELED, appointment.getStatus());
-        verify(appointmentRepository).save(appointment);
+        verify(appointmentRepository).saveAndFlush(appointment);
         verify(appointmentRepository, never()).delete(appointment);
-        verify(availableSlotService).registerAvailableSlot(barber, dateTime);
+        verify(availableSlotService).recordNewAvailability(barber, dateTime);
         verify(eventPublisher).publishEvent(
                 new com.barbersaas.appointments.event.AvailableSlotCreatedEvent(
                         BARBER_ID, dateTime, AVAILABLE_SLOT_ID));
@@ -546,9 +556,13 @@ class AppointmentServiceTest {
                         AppointmentStatus.CANCELED
                 );
 
-        when(appointmentRepository.findByCancelToken(
-                APPOINTMENT_ID.toString()
-        )).thenReturn(Optional.of(appointment));
+        when(appointmentRepository.findCancellationReferenceByCancelToken(APPOINTMENT_ID.toString()))
+                .thenReturn(Optional.of(new AppointmentRepository.AppointmentCancellationReference() {
+                    public UUID getAppointmentId() { return APPOINTMENT_ID; }
+                    public UUID getBarberId() { return BARBER_ID; }
+                }));
+        when(appointmentRepository.findByIdAndBarberIdForUpdate(APPOINTMENT_ID, BARBER_ID))
+                .thenReturn(Optional.of(appointment));
 
         BusinessException exception =
                 assertThrows(
@@ -559,10 +573,24 @@ class AppointmentServiceTest {
         assertEquals("Agendamento já está cancelado.",
                 exception.getMessage());
         verify(appointmentRepository, never()).save(appointment);
-        verify(availableSlotService, never()).registerAvailableSlot(
+        verify(availableSlotService, never()).recordNewAvailability(
                 any(),
                 any()
         );
+    }
+
+    private void stubCancellationAvailability(LocalDateTime dateTime) {
+        WeeklyScheduleEntity schedule = new WeeklyScheduleEntity(
+                null, dateTime.getDayOfWeek(), LocalTime.of(9, 0), LocalTime.of(18, 0), true);
+        schedule.setDefaultDurationMinutes(30);
+        when(weeklyScheduleService.getSchedule(BARBER_ID, dateTime.getDayOfWeek()))
+                .thenReturn(schedule);
+        org.mockito.Mockito.doReturn(List.of(dateTime.toLocalTime()))
+                .when(weeklyScheduleService).getSlots(BARBER_ID, dateTime.getDayOfWeek());
+        when(weeklyScheduleService.getExtraSlots(BARBER_ID, dateTime.toLocalDate()))
+                .thenReturn(List.of());
+        when(scheduleBlockService.findBlocksByDate(BARBER_ID, dateTime.toLocalDate()))
+                .thenReturn(List.of());
     }
 
     @Test
@@ -611,9 +639,35 @@ class AppointmentServiceTest {
     }
 
     @Test
+    void publicAvailabilityMustRemoveEveryOverlappingSlotForBothCadences() {
+        for (LocalDate date : List.of(LocalDate.of(2026, 8, 31), LocalDate.of(2026, 9, 2))) {
+            int minutes = date.getDayOfWeek() == DayOfWeek.MONDAY ? 40 : 30;
+            WeeklyScheduleEntity schedule = new WeeklyScheduleEntity(null, date.getDayOfWeek(),
+                    LocalTime.of(12, 0), LocalTime.of(16, 0), true);
+            when(weeklyScheduleService.getSchedule(BARBER_ID, date.getDayOfWeek())).thenReturn(schedule);
+            for (LocalTime[] range : List.of(
+                    new LocalTime[]{LocalTime.of(13, 0), LocalTime.of(15, 0)},
+                    new LocalTime[]{LocalTime.of(12, 10), LocalTime.of(12, 20)},
+                    new LocalTime[]{LocalTime.of(12, 0), LocalTime.of(12, minutes)},
+                    new LocalTime[]{LocalTime.MIDNIGHT, LocalTime.of(23, 59)})) {
+                var block = scheduleBlock(date.atTime(range[0]), date.atTime(range[1]));
+                when(scheduleBlockService.findBlocksByDate(BARBER_ID, date)).thenReturn(List.of(block));
+                List<LocalTime> expected = WeeklyScheduleService.generateFixedSlots(schedule, minutes).stream()
+                        .filter(time -> !date.atTime(time).isBefore(block.getEndDateTime())
+                                || !date.atTime(time).plusMinutes(minutes).isAfter(block.getStartDateTime()))
+                        .toList();
+                assertEquals(expected, appointmentService.getAvailableSlots(BARBER_ID, date), date + " " + range[0]);
+            }
+            when(scheduleBlockService.findBlocksByDate(BARBER_ID, date)).thenReturn(List.of());
+            assertEquals(WeeklyScheduleService.generateFixedSlots(schedule, minutes),
+                    appointmentService.getAvailableSlots(BARBER_ID, date));
+        }
+    }
+
+    @Test
     void mondayAvailableSlotsShouldMatchOfficialSchedule() {
         LocalDate monday = LocalDate.of(2026, 8, 31);
-        when(weeklyScheduleService.getWorkingSchedule(BARBER_ID, DayOfWeek.MONDAY))
+        when(weeklyScheduleService.getSchedule(BARBER_ID, DayOfWeek.MONDAY))
                 .thenReturn(workingSchedule(
                         DayOfWeek.MONDAY,
                         LocalTime.of(9, 30),
@@ -621,8 +675,8 @@ class AppointmentServiceTest {
                 ));
         when(appointmentRepository.findByBarberIdAndAppointmentDateTimeBetween(
                 eq(BARBER_ID),
-                eq(monday.atStartOfDay()),
-                eq(monday.atTime(LocalTime.MAX))
+                eq(monday.minusDays(1).atStartOfDay()),
+                eq(monday.plusDays(2).atStartOfDay())
         )).thenReturn(List.of());
         when(scheduleBlockService.findBlocksByDate(BARBER_ID, monday))
                 .thenReturn(List.of());
@@ -632,7 +686,6 @@ class AppointmentServiceTest {
                         LocalTime.of(9, 30),
                         LocalTime.of(10, 10),
                         LocalTime.of(10, 50),
-                        LocalTime.of(11, 30),
                         LocalTime.of(14, 0),
                         LocalTime.of(14, 40),
                         LocalTime.of(15, 20),
@@ -641,8 +694,7 @@ class AppointmentServiceTest {
                         LocalTime.of(17, 20),
                         LocalTime.of(18, 0),
                         LocalTime.of(18, 40),
-                        LocalTime.of(19, 20),
-                        LocalTime.of(20, 0)
+                        LocalTime.of(19, 20)
                 ),
                 appointmentService.getAvailableSlots(BARBER_ID, monday)
         );
@@ -656,7 +708,7 @@ class AppointmentServiceTest {
                 LocalDate.of(2026, 9, 4),
                 LocalDate.of(2026, 9, 5)
         )) {
-            when(weeklyScheduleService.getWorkingSchedule(BARBER_ID, date.getDayOfWeek()))
+            when(weeklyScheduleService.getSchedule(BARBER_ID, date.getDayOfWeek()))
                     .thenReturn(workingSchedule(
                             date.getDayOfWeek(),
                             LocalTime.of(9, 30),
@@ -664,8 +716,8 @@ class AppointmentServiceTest {
                     ));
             when(appointmentRepository.findByBarberIdAndAppointmentDateTimeBetween(
                     eq(BARBER_ID),
-                    eq(date.atStartOfDay()),
-                    eq(date.atTime(LocalTime.MAX))
+                    eq(date.minusDays(1).atStartOfDay()),
+                    eq(date.plusDays(2).atStartOfDay())
             )).thenReturn(List.of());
             when(scheduleBlockService.findBlocksByDate(BARBER_ID, date))
                     .thenReturn(List.of());
@@ -687,9 +739,8 @@ class AppointmentServiceTest {
                             LocalTime.of(17, 30),
                             LocalTime.of(18, 0),
                             LocalTime.of(18, 30),
-                            LocalTime.of(19, 0),
-                            LocalTime.of(19, 30)
-                    ),
+                            LocalTime.of(19, 0)
+                ),
                     appointmentService.getAvailableSlots(BARBER_ID, date)
             );
         }
@@ -698,22 +749,16 @@ class AppointmentServiceTest {
     @Test
     void tuesdayAvailableSlotsShouldRespectClosedDay() {
         LocalDate tuesday = LocalDate.of(2026, 9, 1);
-        when(weeklyScheduleService.getWorkingSchedule(BARBER_ID, DayOfWeek.TUESDAY))
-                .thenThrow(new BusinessException("Barbeiro não atende neste dia."));
-
-        BusinessException exception = assertThrows(
-                BusinessException.class,
-                () -> appointmentService.getAvailableSlots(BARBER_ID, tuesday)
-        );
-
-        assertEquals("Barbeiro não atende neste dia.", exception.getMessage());
+        when(weeklyScheduleService.getSchedule(BARBER_ID, DayOfWeek.TUESDAY))
+                .thenReturn(new WeeklyScheduleEntity(null, DayOfWeek.TUESDAY, null, null, false));
+        assertTrue(appointmentService.getAvailableSlots(BARBER_ID, tuesday).isEmpty());
     }
 
     @Test
     void availableSlotsShouldRemoveOccupiedTime() {
         LocalDate wednesday = LocalDate.of(2026, 9, 2);
         LocalDateTime occupied = wednesday.atTime(10, 0);
-        when(weeklyScheduleService.getWorkingSchedule(BARBER_ID, DayOfWeek.WEDNESDAY))
+        when(weeklyScheduleService.getSchedule(BARBER_ID, DayOfWeek.WEDNESDAY))
                 .thenReturn(workingSchedule(
                         DayOfWeek.WEDNESDAY,
                         LocalTime.of(9, 30),
@@ -721,8 +766,8 @@ class AppointmentServiceTest {
                 ));
         when(appointmentRepository.findByBarberIdAndAppointmentDateTimeBetween(
                 eq(BARBER_ID),
-                eq(wednesday.atStartOfDay()),
-                eq(wednesday.atTime(LocalTime.MAX))
+                eq(wednesday.minusDays(1).atStartOfDay()),
+                eq(wednesday.plusDays(2).atStartOfDay())
         )).thenReturn(List.of(existingAppointment(occupied, 30, AppointmentStatus.SCHEDULED)));
         when(scheduleBlockService.findBlocksByDate(BARBER_ID, wednesday))
                 .thenReturn(List.of());
@@ -735,7 +780,7 @@ class AppointmentServiceTest {
     @Test
     void availableSlotsShouldRemoveBlockedTime() {
         LocalDate wednesday = LocalDate.of(2026, 9, 2);
-        when(weeklyScheduleService.getWorkingSchedule(BARBER_ID, DayOfWeek.WEDNESDAY))
+        when(weeklyScheduleService.getSchedule(BARBER_ID, DayOfWeek.WEDNESDAY))
                 .thenReturn(workingSchedule(
                         DayOfWeek.WEDNESDAY,
                         LocalTime.of(9, 30),
@@ -743,8 +788,8 @@ class AppointmentServiceTest {
                 ));
         when(appointmentRepository.findByBarberIdAndAppointmentDateTimeBetween(
                 eq(BARBER_ID),
-                eq(wednesday.atStartOfDay()),
-                eq(wednesday.atTime(LocalTime.MAX))
+                eq(wednesday.minusDays(1).atStartOfDay()),
+                eq(wednesday.plusDays(2).atStartOfDay())
         )).thenReturn(List.of());
         when(scheduleBlockService.findBlocksByDate(BARBER_ID, wednesday))
                 .thenReturn(List.of(scheduleBlock(
@@ -772,8 +817,8 @@ class AppointmentServiceTest {
         mockWorkingDay(wednesday, LocalTime.of(9, 30), LocalTime.of(10, 30));
         when(appointmentRepository.findByBarberIdAndAppointmentDateTimeBetween(
                 eq(BARBER_ID),
-                eq(wednesday.atStartOfDay()),
-                eq(wednesday.atTime(LocalTime.MAX))
+                eq(wednesday.minusDays(1).atStartOfDay()),
+                eq(wednesday.plusDays(2).atStartOfDay())
         )).thenReturn(List.of(appointment));
         when(scheduleBlockService.findBlocksByDate(BARBER_ID, wednesday))
                 .thenReturn(List.of());
@@ -782,7 +827,7 @@ class AppointmentServiceTest {
                 appointmentService.getDailyAgenda(BARBER_ID, wednesday);
 
         assertTrue(response.isWorkingDay());
-        assertEquals(5, response.getSlots().size());
+        assertEquals(2, response.getSlots().size());
         assertEquals(DailyAgendaSlotStatus.FREE, response.getSlots().get(0).getStatus());
         assertEquals(DailyAgendaSlotStatus.OCCUPIED, response.getSlots().get(1).getStatus());
         assertEquals(APPOINTMENT_ID, response.getSlots().get(1).getAppointmentId());
@@ -805,8 +850,8 @@ class AppointmentServiceTest {
         mockWorkingDay(wednesday, LocalTime.of(9, 30), LocalTime.of(10, 30));
         when(appointmentRepository.findByBarberIdAndAppointmentDateTimeBetween(
                 eq(BARBER_ID),
-                eq(wednesday.atStartOfDay()),
-                eq(wednesday.atTime(LocalTime.MAX))
+                eq(wednesday.minusDays(1).atStartOfDay()),
+                eq(wednesday.plusDays(2).atStartOfDay())
         )).thenReturn(List.of());
         when(scheduleBlockService.findBlocksByDate(BARBER_ID, wednesday))
                 .thenReturn(List.of(block));
@@ -840,8 +885,8 @@ class AppointmentServiceTest {
         mockWorkingDay(wednesday, LocalTime.of(9, 30), LocalTime.of(10, 30));
         when(appointmentRepository.findByBarberIdAndAppointmentDateTimeBetween(
                 eq(BARBER_ID),
-                eq(wednesday.atStartOfDay()),
-                eq(wednesday.atTime(LocalTime.MAX))
+                eq(wednesday.minusDays(1).atStartOfDay()),
+                eq(wednesday.plusDays(2).atStartOfDay())
         )).thenReturn(List.of(scheduled, canceled));
         when(scheduleBlockService.findBlocksByDate(BARBER_ID, wednesday))
                 .thenReturn(List.of());
@@ -865,11 +910,11 @@ class AppointmentServiceTest {
                         BigDecimal.valueOf(80)
                 );
 
-        mockWorkingDay(wednesday, LocalTime.of(9, 30), LocalTime.of(9, 30));
+        mockWorkingDay(wednesday, LocalTime.of(9, 30), LocalTime.of(10, 0));
         when(appointmentRepository.findByBarberIdAndAppointmentDateTimeBetween(
                 eq(BARBER_ID),
-                eq(wednesday.atStartOfDay()),
-                eq(wednesday.atTime(LocalTime.MAX))
+                eq(wednesday.minusDays(1).atStartOfDay()),
+                eq(wednesday.plusDays(2).atStartOfDay())
         )).thenReturn(List.of(appointment));
         when(scheduleBlockService.findBlocksByDate(BARBER_ID, wednesday))
                 .thenReturn(List.of());
@@ -889,8 +934,8 @@ class AppointmentServiceTest {
         mockWorkingDay(monday, LocalTime.of(9, 30), LocalTime.of(10, 50));
         when(appointmentRepository.findByBarberIdAndAppointmentDateTimeBetween(
                 eq(BARBER_ID),
-                eq(monday.atStartOfDay()),
-                eq(monday.atTime(LocalTime.MAX))
+                eq(monday.minusDays(1).atStartOfDay()),
+                eq(monday.plusDays(2).atStartOfDay())
         )).thenReturn(List.of());
         when(scheduleBlockService.findBlocksByDate(BARBER_ID, monday))
                 .thenReturn(List.of());
@@ -899,12 +944,7 @@ class AppointmentServiceTest {
                 appointmentService.getDailyAgenda(BARBER_ID, monday);
 
         assertEquals(
-                List.of(
-                        monday.atTime(9, 30),
-                        monday.atTime(10, 10),
-                        monday.atTime(10, 50),
-                        monday.atTime(11, 30)
-                ),
+                List.of(monday.atTime(9, 30), monday.atTime(10, 10)),
                 response.getSlots().stream()
                         .map(slot -> slot.getDateTime())
                         .toList()
@@ -917,8 +957,8 @@ class AppointmentServiceTest {
         mockWorkingDay(wednesday, LocalTime.of(9, 30), LocalTime.of(10, 30));
         when(appointmentRepository.findByBarberIdAndAppointmentDateTimeBetween(
                 eq(BARBER_ID),
-                eq(wednesday.atStartOfDay()),
-                eq(wednesday.atTime(LocalTime.MAX))
+                eq(wednesday.minusDays(1).atStartOfDay()),
+                eq(wednesday.plusDays(2).atStartOfDay())
         )).thenReturn(List.of());
         when(scheduleBlockService.findBlocksByDate(BARBER_ID, wednesday))
                 .thenReturn(List.of());
@@ -927,13 +967,7 @@ class AppointmentServiceTest {
                 appointmentService.getDailyAgenda(BARBER_ID, wednesday);
 
         assertEquals(
-                List.of(
-                        wednesday.atTime(9, 30),
-                        wednesday.atTime(10, 0),
-                        wednesday.atTime(10, 30),
-                        wednesday.atTime(11, 0),
-                        wednesday.atTime(11, 30)
-                ),
+                List.of(wednesday.atTime(9, 30), wednesday.atTime(10, 0)),
                 response.getSlots().stream()
                         .map(slot -> slot.getDateTime())
                         .toList()
@@ -946,8 +980,8 @@ class AppointmentServiceTest {
         mockWorkingDay(wednesday, LocalTime.of(11, 30), LocalTime.of(14, 30));
         when(appointmentRepository.findByBarberIdAndAppointmentDateTimeBetween(
                 eq(BARBER_ID),
-                eq(wednesday.atStartOfDay()),
-                eq(wednesday.atTime(LocalTime.MAX))
+                eq(wednesday.minusDays(1).atStartOfDay()),
+                eq(wednesday.plusDays(2).atStartOfDay())
         )).thenReturn(List.of());
         when(scheduleBlockService.findBlocksByDate(BARBER_ID, wednesday))
                 .thenReturn(List.of());
@@ -958,8 +992,7 @@ class AppointmentServiceTest {
         assertEquals(
                 List.of(
                         wednesday.atTime(11, 30),
-                        wednesday.atTime(14, 0),
-                        wednesday.atTime(14, 30)
+                        wednesday.atTime(14, 0)
                 ),
                 response.getSlots().stream()
                         .map(slot -> slot.getDateTime())
@@ -985,8 +1018,6 @@ class AppointmentServiceTest {
 
         assertFalse(response.isWorkingDay());
         assertEquals(List.of(), response.getSlots());
-        verify(appointmentRepository, never())
-                .findByBarberIdAndAppointmentDateTimeBetween(any(), any(), any());
     }
 
     @Test
@@ -1125,7 +1156,7 @@ class AppointmentServiceTest {
             int durationMinutes,
             AppointmentStatus status) {
 
-        return new AppointmentEntity(
+        AppointmentEntity appointment = new AppointmentEntity(
                 customer,
                 barber,
                 List.of(service(SERVICE_ID, durationMinutes, 50)),
@@ -1134,6 +1165,10 @@ class AppointmentServiceTest {
                 status,
                 null
         );
+        appointment.setId(APPOINTMENT_ID);
+        appointment.setCancelToken(APPOINTMENT_ID.toString());
+        appointment.setReservedDurationMinutes(durationMinutes);
+        return appointment;
     }
 
     private WeeklyScheduleEntity workingSchedule(
@@ -1148,8 +1183,13 @@ class AppointmentServiceTest {
                 endTime,
                 true
         );
-        schedule.setBreakStartTime(LocalTime.of(12, 0));
-        schedule.setBreakEndTime(LocalTime.of(14, 0));
+        schedule.setDefaultDurationMinutes(WeeklyScheduleService.intervalMinutes(dayOfWeek));
+        if (startTime != null && endTime != null
+                && !startTime.isAfter(LocalTime.NOON)
+                && !endTime.isBefore(LocalTime.of(14, 0))) {
+            schedule.setBreakStartTime(LocalTime.NOON);
+            schedule.setBreakEndTime(LocalTime.of(14, 0));
+        }
         return schedule;
     }
 

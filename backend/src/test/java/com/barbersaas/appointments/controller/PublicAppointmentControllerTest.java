@@ -2,8 +2,9 @@ package com.barbersaas.appointments.controller;
 
 import com.barbersaas.appointments.dto.PublicAppointmentResponse;
 import com.barbersaas.appointments.enums.AppointmentStatus;
-import com.barbersaas.appointments.service.AppointmentService;
+import com.barbersaas.appointments.service.PublicAppointmentCreationResult;
 import com.barbersaas.appointments.service.PublicAppointmentService;
+import com.barbersaas.customeraccess.service.CustomerAccessCookie;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
@@ -25,11 +26,12 @@ import java.util.UUID;
 import static org.hamcrest.Matchers.is;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -44,14 +46,9 @@ class PublicAppointmentControllerTest {
             UUID.fromString("00000000-0000-0000-0000-000000000003");
     private static final UUID APPOINTMENT_ID =
             UUID.fromString("00000000-0000-0000-0000-000000000004");
-    private static final UUID CANCEL_TOKEN =
-            UUID.fromString("00000000-0000-0000-0000-000000000005");
 
     @Mock
     private PublicAppointmentService publicAppointmentService;
-
-    @Mock
-    private AppointmentService appointmentService;
 
     private MockMvc mockMvc;
 
@@ -65,7 +62,7 @@ class PublicAppointmentControllerTest {
                 .standaloneSetup(
                         new PublicAppointmentController(
                                 publicAppointmentService,
-                                appointmentService
+                                new CustomerAccessCookie(false)
                         )
                 )
                 .setMessageConverters(
@@ -75,14 +72,10 @@ class PublicAppointmentControllerTest {
     }
 
     @Test
-    void publicCreateShouldReturnCancelToken() throws Exception {
+    void publicCreateReturnsAppointmentAndSetsOpaqueSessionCookie() throws Exception {
         LocalDateTime dateTime =
                 LocalDateTime.of(2026, 9, 9, 10, 0);
-        when(publicAppointmentService.createPublicAppointment(
-                eq(BARBER_ID),
-                any()
-        )).thenReturn(
-                new PublicAppointmentResponse(
+        PublicAppointmentResponse response = new PublicAppointmentResponse(
                         APPOINTMENT_ID,
                         CUSTOMER_ID,
                         List.of(SERVICE_ID),
@@ -90,10 +83,9 @@ class PublicAppointmentControllerTest {
                         dateTime,
                         AppointmentStatus.SCHEDULED,
                         "teste",
-                        LocalDateTime.of(2026, 9, 5, 10, 0),
-                        CANCEL_TOKEN.toString()
-                )
-        );
+                        LocalDateTime.of(2026, 9, 5, 10, 0));
+        when(publicAppointmentService.createPublicAppointment(eq(BARBER_ID), any(), eq(null)))
+                .thenReturn(new PublicAppointmentCreationResult(response, "opaque-session-token"));
 
         mockMvc.perform(post("/api/public/appointments")
                         .param("barberId", BARBER_ID.toString())
@@ -109,26 +101,45 @@ class PublicAppointmentControllerTest {
                                 """.formatted(SERVICE_ID, dateTime)))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.id", is(APPOINTMENT_ID.toString())))
-                .andExpect(jsonPath("$.cancelToken", is(CANCEL_TOKEN.toString())));
+                .andExpect(jsonPath("$.cancelToken").doesNotExist())
+                .andExpect(result -> {
+                    String setCookie = result.getResponse().getHeader("Set-Cookie");
+                    org.junit.jupiter.api.Assertions.assertNotNull(setCookie);
+                    org.junit.jupiter.api.Assertions.assertTrue(setCookie.contains("HttpOnly"));
+                    org.junit.jupiter.api.Assertions.assertTrue(setCookie.contains("SameSite=Lax"));
+                    org.junit.jupiter.api.Assertions.assertTrue(setCookie.contains("Path=/"));
+                    org.junit.jupiter.api.Assertions.assertTrue(setCookie.contains("barber_customer_access=opaque-session-token"));
+                });
     }
 
     @Test
-    void publicCancelShouldUseCancelToken() throws Exception {
-        doNothing().when(appointmentService)
-                .cancelByToken(CANCEL_TOKEN);
-
+    void publicCancelRequiresAppointmentSelectorAndSessionCookie() throws Exception {
         mockMvc.perform(delete(
-                        "/api/public/appointments/{token}",
-                        CANCEL_TOKEN
-                ))
+                        "/api/public/appointments/{appointmentId}", APPOINTMENT_ID)
+                        .param("barberId", BARBER_ID.toString())
+                        .cookie(new jakarta.servlet.http.Cookie(CustomerAccessCookie.NAME, "secret")))
                 .andExpect(status().isNoContent());
+        verify(publicAppointmentService).cancelPublicAppointment(BARBER_ID, APPOINTMENT_ID, "secret");
     }
 
     @Test
     void publicAppointmentsShouldExposeCustomerScopedLookup() throws Exception {
         mockMvc.perform(get("/api/public/appointments")
                         .param("barberId", BARBER_ID.toString())
-                        .param("phone", "(11) 97777-1234"))
+                        .param("phone", "(11) 97777-1234")
+                        .cookie(new jakarta.servlet.http.Cookie(CustomerAccessCookie.NAME, "secret")))
                 .andExpect(status().isOk());
+        verify(publicAppointmentService).findPublicAppointments(BARBER_ID, "secret");
+    }
+
+    @Test
+    void customerCanChangeAppointmentReminderConsentSeparately() throws Exception {
+        mockMvc.perform(put("/api/public/appointments/{appointmentId}/reminder-consent", APPOINTMENT_ID)
+                        .param("barberId", BARBER_ID.toString())
+                        .cookie(new jakarta.servlet.http.Cookie(CustomerAccessCookie.NAME, "secret"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"enabled\":true}"))
+                .andExpect(status().isNoContent());
+        verify(publicAppointmentService).setReminderConsent(BARBER_ID, APPOINTMENT_ID, "secret", true);
     }
 }

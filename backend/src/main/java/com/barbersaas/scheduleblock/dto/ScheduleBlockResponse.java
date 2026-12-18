@@ -2,6 +2,7 @@ package com.barbersaas.scheduleblock.dto;
 
 import java.time.LocalDateTime;
 import java.util.UUID;
+import com.barbersaas.scheduleblock.enums.ScheduleBlockOrigin;
 
 public class ScheduleBlockResponse {
 
@@ -10,6 +11,7 @@ public class ScheduleBlockResponse {
     private LocalDateTime endDateTime;
     private String reason;
     private LocalDateTime createdAt;
+    private ScheduleBlockOrigin origin;
 
     public ScheduleBlockResponse() {
     }
@@ -66,6 +68,8 @@ public class ScheduleBlockResponse {
     public void setCreatedAt(LocalDateTime createdAt) {
         this.createdAt = createdAt;
     }
+    public ScheduleBlockOrigin getOrigin() { return origin; }
+    public void setOrigin(ScheduleBlockOrigin origin) { this.origin = origin; }
 
     @Override
     public String toString() {

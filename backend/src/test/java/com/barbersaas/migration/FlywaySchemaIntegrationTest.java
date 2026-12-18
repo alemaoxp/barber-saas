@@ -10,10 +10,12 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @SpringBootTest
@@ -22,6 +24,9 @@ class FlywaySchemaIntegrationTest {
 
     @Autowired
     private JdbcTemplate jdbc;
+
+    @Autowired
+    private javax.sql.DataSource dataSource;
 
     private UUID barbershopId;
     private UUID barberId;
@@ -54,10 +59,93 @@ class FlywaySchemaIntegrationTest {
         assertEquals("1", jdbc.queryForObject(
                 "SELECT version FROM flyway_schema_history WHERE success = true ORDER BY installed_rank LIMIT 1",
                 String.class));
-        assertEquals(14, jdbc.queryForObject(
+        assertEquals("10", jdbc.queryForObject(
+                "SELECT version FROM flyway_schema_history WHERE success = true ORDER BY installed_rank DESC LIMIT 1",
+                String.class));
+        assertEquals(27, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM information_schema.tables "
                         + "WHERE table_schema = 'public' AND table_name <> 'flyway_schema_history'",
                 Integer.class));
+        assertEquals("customer_access_sessions", jdbc.queryForObject(
+                "SELECT to_regclass('public.customer_access_sessions')", String.class));
+        assertEquals("customer_access_session_appointments", jdbc.queryForObject(
+                "SELECT to_regclass('public.customer_access_session_appointments')", String.class));
+        assertEquals("customer_access_recovery_tokens", jdbc.queryForObject(
+                "SELECT to_regclass('public.customer_access_recovery_tokens')", String.class));
+        assertEquals("customer_access_recovery_token_appointments", jdbc.queryForObject(
+                "SELECT to_regclass('public.customer_access_recovery_token_appointments')", String.class));
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM information_schema.columns "
+                        + "WHERE table_schema = 'public' AND table_name = 'push_subscriptions' "
+                        + "AND column_name = 'access_session_id'",
+                Integer.class));
+        assertEquals("fixed_appointment_series", jdbc.queryForObject(
+                "SELECT to_regclass('public.fixed_appointment_series')", String.class));
+        assertEquals("fixed_appointment_series_services", jdbc.queryForObject(
+                "SELECT to_regclass('public.fixed_appointment_series_services')", String.class));
+        assertEquals("fixed_appointment_occurrence_exceptions", jdbc.queryForObject(
+                "SELECT to_regclass('public.fixed_appointment_occurrence_exceptions')", String.class));
+    }
+
+    @Test
+    void upgradeFromV1KeepsExistingRowsAndRepeatedMigrationIsNoOp() {
+        String schema = "schedule_upgrade_" + UUID.randomUUID().toString().replace("-", "");
+        try {
+            var v1 = org.flywaydb.core.Flyway.configure().dataSource(dataSource)
+                    .schemas(schema).defaultSchema(schema).target("1").load();
+            v1.migrate();
+            UUID shop = UUID.randomUUID();
+            UUID barber = UUID.randomUUID();
+            UUID customer = UUID.randomUUID();
+            UUID service = UUID.randomUUID();
+            UUID schedule = UUID.randomUUID();
+            UUID monday = UUID.randomUUID();
+            UUID wednesday = UUID.randomUUID();
+            UUID appointmentWed = UUID.randomUUID();
+            UUID appointmentMon = UUID.randomUUID();
+            UUID block = UUID.randomUUID();
+            UUID subscriptionId = UUID.randomUUID();
+            jdbc.update("INSERT INTO " + schema + ".barbershops VALUES (?, 'Upgrade fixture', true)", shop);
+            jdbc.update("INSERT INTO " + schema + ".barbers (id,name,email,phone,active,barbershop_id) VALUES (?, 'Fixture barber', ?, 'test', true, ?)", barber, barber + "@example.test", shop);
+            jdbc.update("INSERT INTO " + schema + ".customers (id,name,phone,active,barbershop_id) VALUES (?, 'Fixture customer', 'test', true, ?)", customer, shop);
+            jdbc.update("INSERT INTO " + schema + ".services (id,name,duration_minutes,price,active,barbershop_id) VALUES (?, 'Fixture service', 30, 40, true, ?)", service, shop);
+            jdbc.update("INSERT INTO " + schema + ".barber_schedules (id,barber_id,max_booking_days,default_break_minutes) VALUES (?, ?, 30, 5)", schedule, barber);
+            jdbc.update("INSERT INTO " + schema + ".weekly_schedule (id,barber_schedule_id,day_of_week,start_time,end_time,break_start_time,break_end_time,working_day) VALUES (?, ?, 'MONDAY','09:30','20:00','12:00','14:00',true)", monday, schedule);
+            jdbc.update("INSERT INTO " + schema + ".weekly_schedule (id,barber_schedule_id,day_of_week,start_time,end_time,break_start_time,break_end_time,working_day) VALUES (?, ?, 'WEDNESDAY','09:30','12:00','10:30','11:00',true)", wednesday, schedule);
+            jdbc.update("INSERT INTO " + schema + ".appointments (id,customer_id,barber_id,appointment_date_time,status,created_at,cancel_token) VALUES (?, ?, ?, '2026-10-14 10:00:00','SCHEDULED',now(),?)", appointmentWed, customer, barber, "migration-wed-" + appointmentWed);
+            jdbc.update("INSERT INTO " + schema + ".appointments (id,customer_id,barber_id,appointment_date_time,status,created_at,cancel_token) VALUES (?, ?, ?, '2026-10-12 10:00:00','SCHEDULED',now(),?)", appointmentMon, customer, barber, "migration-mon-" + appointmentMon);
+            jdbc.update("INSERT INTO " + schema + ".push_subscriptions "
+                            + "(id,customer_id,endpoint,p256dh,auth,created_at,updated_at) "
+                            + "VALUES (?, ?, ?, 'p256dh-fixture', 'auth-fixture', now(), now())",
+                    subscriptionId, customer, "https://push.example.test/migration-" + subscriptionId);
+            jdbc.update("INSERT INTO " + schema + ".schedule_blocks (id,barber_schedule_id,start_date_time,end_date_time,reason,created_at) VALUES (?, ?, '2026-10-14 12:00:00','2026-10-14 13:00:00','old block',now())", block, schedule);
+            var v2 = org.flywaydb.core.Flyway.configure().dataSource(dataSource)
+                    .schemas(schema).defaultSchema(schema).target("2").load();
+            assertEquals(1, v2.migrate().migrationsExecuted);
+            UUID extra = UUID.randomUUID();
+            jdbc.update("INSERT INTO " + schema + ".schedule_extra_slots (id,barber_schedule_id,slot_date_time,created_at) VALUES (?, ?, '2026-10-12 19:00:00',now())", extra, schedule);
+            var latest = org.flywaydb.core.Flyway.configure().dataSource(dataSource)
+                    .schemas(schema).defaultSchema(schema).load();
+            assertEquals(8, latest.migrate().migrationsExecuted);
+            assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM " + schema + ".barbershops", Integer.class));
+            assertEquals("MANUAL", jdbc.queryForObject("SELECT configuration_mode FROM " + schema + ".weekly_schedule WHERE id=?", String.class, wednesday));
+            assertEquals(40, jdbc.queryForObject("SELECT default_duration_minutes FROM " + schema + ".weekly_schedule WHERE id=?", Integer.class, monday));
+            assertEquals(List.of("09:30:00", "10:00:00", "11:00:00", "11:30:00", "12:00:00"),
+                    jdbc.queryForList("SELECT slot_time::text FROM " + schema + ".weekly_schedule_slots WHERE weekly_schedule_id=? ORDER BY slot_time", String.class, wednesday));
+            assertEquals(30, jdbc.queryForObject("SELECT reserved_duration_minutes FROM " + schema + ".appointments WHERE id=?", Integer.class, appointmentWed));
+            assertEquals(40, jdbc.queryForObject("SELECT reserved_duration_minutes FROM " + schema + ".appointments WHERE id=?", Integer.class, appointmentMon));
+            assertEquals("2026-10-14 10:00:00", jdbc.queryForObject("SELECT appointment_date_time::text FROM " + schema + ".appointments WHERE id=?", String.class, appointmentWed));
+            assertEquals(40, jdbc.queryForObject("SELECT duration_minutes FROM " + schema + ".schedule_extra_slots WHERE id=?", Integer.class, extra));
+            assertEquals("GENERAL", jdbc.queryForObject("SELECT origin FROM " + schema + ".schedule_blocks WHERE id=?", String.class, block));
+            assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM " + schema + ".appointment_reminder_deliveries", Integer.class));
+            assertEquals(1, jdbc.queryForObject("SELECT count(*) FROM " + schema + ".push_subscriptions WHERE id=?", Integer.class, subscriptionId));
+            assertNull(jdbc.queryForObject("SELECT access_session_id FROM " + schema + ".push_subscriptions WHERE id=?", UUID.class, subscriptionId));
+            latest.validate();
+            assertEquals(0, latest.migrate().migrationsExecuted);
+            assertEquals(10, jdbc.queryForObject("SELECT count(*) FROM " + schema + ".flyway_schema_history WHERE success AND version IS NOT NULL", Integer.class));
+        } finally {
+            jdbc.execute("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
+        }
     }
 
     @Test
@@ -68,10 +156,18 @@ class FlywaySchemaIntegrationTest {
                 "SELECT to_regclass('public.ux_push_subscriptions_endpoint')", String.class));
         assertEquals("ix_push_subscriptions_customer_id", jdbc.queryForObject(
                 "SELECT to_regclass('public.ix_push_subscriptions_customer_id')", String.class));
-        assertEquals(16, jdbc.queryForObject(
+        assertEquals(41, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM information_schema.table_constraints "
                         + "WHERE constraint_schema = 'public' AND constraint_type = 'FOREIGN KEY'",
                 Integer.class));
+        assertEquals("ix_appointments_reminder_due", jdbc.queryForObject(
+                "SELECT to_regclass('public.ix_appointments_reminder_due')", String.class));
+        assertEquals("appointment_reminder_deliveries", jdbc.queryForObject(
+                "SELECT to_regclass('public.appointment_reminder_deliveries')", String.class));
+        assertEquals("fixed_appointment_series_active_windows", jdbc.queryForObject(
+                "SELECT to_regclass('public.fixed_appointment_series_active_windows')", String.class));
+        assertEquals("fixed_appointment_series_rule_history", jdbc.queryForObject(
+                "SELECT to_regclass('public.fixed_appointment_series_rule_history')", String.class));
         assertNotNull(jdbc.queryForObject(
                 "SELECT constraint_name FROM information_schema.table_constraints "
                         + "WHERE constraint_schema = 'public' "
